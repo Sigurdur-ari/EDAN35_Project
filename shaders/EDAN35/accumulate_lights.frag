@@ -39,6 +39,8 @@ layout (location = 1) out vec4 light_specular_contribution;
 void main()
 {
 	vec2 shadowmap_texel_size = 1.0f / textureSize(shadow_texture, 0);
+	
+	// IF WORKING WITH THE NORMAL HERE, TAKE NOTE THAT IT IS IN VIEW SPACE NOT WORLD SPACE
 
 	light_diffuse_contribution  = vec4(0.0, 0.0, 0.0, 1.0);
 	light_specular_contribution = vec4(0.0, 0.0, 0.0, 1.0);
