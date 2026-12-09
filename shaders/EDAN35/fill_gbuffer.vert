@@ -2,6 +2,7 @@
 
 struct ViewProjTransforms
 {
+	mat4 world_to_view;
 	mat4 view_projection;
 	mat4 view_projection_inverse;
 };
@@ -24,6 +25,7 @@ out VS_OUT {
 	vec2 texcoord;
 	vec3 tangent;
 	vec3 binormal;
+	vec3 position;
 } vs_out;
 
 
@@ -32,6 +34,10 @@ void main() {
 	vs_out.texcoord = texcoord.xy;
 	vs_out.tangent  = normalize(tangent);
 	vs_out.binormal = normalize(binormal);
+	
+	// Calculate position in view space and send to fragment shader
+	vec4 view_position = camera.world_to_view * vertex_model_to_world * vec4(vertex, 1.0);
+	vs_out.position = view_position.xyz;
 
 	gl_Position = camera.view_projection * vertex_model_to_world * vec4(vertex, 1.0);
 }

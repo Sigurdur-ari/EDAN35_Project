@@ -23,6 +23,9 @@
 #include <cstdlib>
 #include <stdexcept>
 
+#include <random>
+#include <iostream>
+
 namespace constant
 {
 	constexpr uint32_t shadowmap_res_x = 1024;
@@ -51,6 +54,9 @@ namespace
 		LightDiffuseContribution,
 		LightSpecularContribution,
 		Result,
+		// Add new textures here to the enum class
+		GBufferPosition,
+		ssaoColorBuffer,
 		Count
 	};
 	using Textures = std::array<GLuint, toU(Texture::Count)>;
@@ -71,6 +77,8 @@ namespace
 		LightAccumulation,
 		Resolve,
 		FinalWithDepth,
+		// Add new FBO's here to the enum class
+		ssaoFBO,
 		Count
 	};
 	using FBOs = std::array<GLuint, toU(FBO::Count)>;
@@ -99,6 +107,8 @@ namespace
 
 	struct ViewProjTransforms
 	{
+		// Add the world to view matrix to the definition
+		glm::mat4 world_to_view = glm::mat4(1.0f);
 		glm::mat4 view_projection = glm::mat4(1.0f);
 		glm::mat4 view_projection_inverse = glm::mat4(1.0f);
 	};
@@ -158,6 +168,22 @@ namespace
 	};
 	void fillAccumulateLightsShaderLocations(GLuint accumulate_lights_shader, AccumulateLightsShaderLocations& locations);
 
+	//
+	// SSAO shader locations definitions
+	//
+	struct SSAOShaderLocations
+	{
+		GLuint GBufferPosition{ 0u };
+		GLuint GBufferWorldSpaceNormal{ 0u };
+		GLuint NoiseTexture{ 0u };
+		GLuint samples{ 0u };
+		GLuint projection{ 0u };
+		GLuint noiseScale{ 0u };
+	};
+	void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations);
+
+
+
 	bonobo::mesh_data loadCone();
 } // namespace
 
@@ -180,6 +206,12 @@ edan35::Assignment2::Assignment2(WindowManager& windowManager) :
 edan35::Assignment2::~Assignment2()
 {
 	bonobo::deinit();
+}
+
+// lerp fucntion for ssao, gotten from the OpenGL tutorial on ssao
+float lerp(float a, float b, float f)
+{
+	return a + f * (b - a);
 }
 
 void
@@ -312,6 +344,21 @@ edan35::Assignment2::run()
 		LogError("Failed to load light cones rendering shader");
 		return;
 	}
+	
+	//
+	// load the ssao shader
+	//
+	GLuint ssao_shader = 0u;
+	program_manager.CreateAndRegisterProgram("SSAO",
+											 { { ShaderType::vertex, "EDAN35/ssao.vert" },
+											   { ShaderType::fragment, "EDAN35/ssao.frag" } },
+											 ssao_shader);
+	if (ssao_shader == 0u) {
+		LogError("Failed to load ssao shader");
+		return;
+	}
+	SSAOShaderLocations ssao_shader_locations;
+	fillSSAOShaderLocations(ssao_shader, ssao_shader_locations);
 
 	auto const set_uniforms = [](GLuint /*program*/){};
 
@@ -379,6 +426,61 @@ edan35::Assignment2::run()
 	bool show_basis = false;
 	float basis_thickness_scale = 40.0f;
 	float basis_length_scale = 400.0f;
+	
+	
+	
+	//
+	// Generate normal hemisphere kernel, based on the OpenGL tutorial on ssao
+	// A kernel with 64 samples (can be changed) defined in tangent space with the normal pointing in the positive z direction
+	// x and y vary in tangent space from -1.0 to 1.0, but z from 0.0 to 1.0, otherwise it would be a sphere.
+	//
+	std::uniform_real_distribution<float> randomFloats(0.0, 1.0); // random floats between [0.0, 1.0]
+	std::default_random_engine generator;
+	std::vector<glm::vec3> ssaoKernel;
+	for (unsigned int i = 0; i < 64; ++i)
+	{
+		glm::vec3 sample(
+			randomFloats(generator) * 2.0 - 1.0,
+			randomFloats(generator) * 2.0 - 1.0,
+			randomFloats(generator)
+		);
+		sample  = glm::normalize(sample);
+		sample *= randomFloats(generator);
+		 
+		// Scale the samples to make samples closer to the fragment have more weight.
+		float scale = (float)i / 64.0;
+		scale   = lerp(0.1f, 1.0f, scale * scale);
+		sample *= scale;
+		ssaoKernel.push_back(sample);
+	}
+
+
+	//
+	// ssao noise array, based on the OpenGl tutorial for ssao
+	// A 4x4 array with random values between -1.0 and 1.0, used to randomly rotate samples
+	// around the z-axis in the ssao calculations
+	//
+	std::vector<glm::vec3> ssaoNoise;
+	for (unsigned int i = 0; i < 16; i++)
+	{
+		glm::vec3 noise(
+			randomFloats(generator) * 2.0 - 1.0,
+			randomFloats(generator) * 2.0 - 1.0,
+			0.0f);
+		ssaoNoise.push_back(noise);
+	}
+	
+	// Create noise texture here because it relies on ssaoNoise and can therefore not be outside the run funciton.
+	unsigned int noiseTexture;
+	glGenTextures(1, &noiseTexture);
+	glBindTexture(GL_TEXTURE_2D, noiseTexture);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, 4, 4, 0, GL_RGB, GL_FLOAT, &ssaoNoise[0]);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_REPEAT);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_REPEAT);
+	glBindTexture(GL_TEXTURE_2D, 0);
+	
 
 	while (!glfwWindowShouldClose(window)) {
 		auto const nowTime = std::chrono::high_resolution_clock::now();
@@ -394,6 +496,8 @@ edan35::Assignment2::run()
 		inputHandler.Advance();
 		mCamera.Update(deltaTimeUs, inputHandler);
 
+		// Define the world to view camera matrix used to transform the position and normal to view space for ssao
+		camera_view_proj_transforms.world_to_view = mCamera.GetWorldToViewMatrix();
 		camera_view_proj_transforms.view_projection = mCamera.GetWorldToClipMatrix();
 		camera_view_proj_transforms.view_projection_inverse = mCamera.GetClipToWorldMatrix();
 
@@ -413,6 +517,8 @@ edan35::Assignment2::run()
 				fillGBufferShaderLocations(fill_gbuffer_shader, fill_gbuffer_shader_locations);
 				fillShadowmapShaderLocations(fill_shadowmap_shader, fill_shadowmap_shader_locations);
 				fillAccumulateLightsShaderLocations(accumulate_lights_shader, accumulate_light_shader_locations);
+				// Add ssao shader to hotkey reload
+				fillSSAOShaderLocations(ssao_shader, ssao_shader_locations);
 			}
 		}
 		if (inputHandler.GetKeycodeState(GLFW_KEY_F3) & JUST_RELEASED)
@@ -462,6 +568,7 @@ edan35::Assignment2::run()
 
 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::GBuffer)]);
 			glViewport(0, 0, framebuffer_width, framebuffer_height);
+			glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 			glClear(GL_DEPTH_BUFFER_BIT | GL_COLOR_BUFFER_BIT);
 			// XXX: Is any other clearing needed?
 
@@ -521,8 +628,64 @@ edan35::Assignment2::run()
 
 			glEndQuery(GL_TIME_ELAPSED);
 			utils::opengl::debug::endDebugGroup();
-
-
+			
+			
+			//
+			// SSAO pass: Calculate the ambient occlusion value at each pixel using a normal based hemisphere.
+			//
+			
+			// Initiation, bind the ssao framebuffer, clear the color to white (no ao results in white)
+			// and connect the ssao shader
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::ssaoFBO)]);
+			glViewport(0, 0, framebuffer_width, framebuffer_height);
+			glClearColor(1.0f, 1.0f, 1.0f, 1.0f);
+			glClear(GL_COLOR_BUFFER_BIT);
+			
+			glUseProgram(ssao_shader);
+			
+			// Bind the normal hemisphere samples as a uniform
+			glUniform3fv(ssao_shader_locations.samples, 64, glm::value_ptr(ssaoKernel[0]));
+			
+			// Bind projection matrix as a uniform
+			glm::mat4 projection = camera_view_proj_transforms.view_projection * glm::inverse(camera_view_proj_transforms.world_to_view);
+			
+			glUniformMatrix4fv(ssao_shader_locations.projection, 1, GL_FALSE, glm::value_ptr(projection));
+			
+			// Bind the noise scale as a uniform, dynamic with the framebuffer width and height
+			// rather than hardcoded like the OpenGL tutorial does.
+			glUniform2f(
+				ssao_shader_locations.noiseScale,
+				static_cast<float>(framebuffer_width) / 4.0f,
+				static_cast<float>(framebuffer_height) / 4.0f
+			);
+			
+			// Bind the position texture
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::GBufferPosition)]);
+			glBindSampler(0, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(ssao_shader_locations.GBufferPosition, 0);
+			
+			// Bind the normal texture
+			glActiveTexture(GL_TEXTURE1);
+			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::GBufferWorldSpaceNormal)]);
+			glBindSampler(1, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(ssao_shader_locations.GBufferWorldSpaceNormal, 1);
+			
+			// Bind the 4x4 noise texture
+			glActiveTexture(GL_TEXTURE2);
+			glBindTexture(GL_TEXTURE_2D, noiseTexture);
+			glBindSampler(2, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(ssao_shader_locations.NoiseTexture, 2);
+			
+			// Draw the framebuffer using the triangle trick as is used in the resolve pass
+			bonobo::drawFullscreen();
+			
+			// Clean up
+			glUseProgram(0u);
+			glBindSampler(2u, 0u);
+			glBindSampler(1u, 0u);
+			glBindSampler(0u, 0u);
+			
 
 			//
 			// Pass 2: Generate shadowmaps and accumulate lights' contribution
@@ -530,6 +693,7 @@ edan35::Assignment2::run()
 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::LightAccumulation)]);
 			glViewport(0, 0, framebuffer_width, framebuffer_height);
 			// XXX: Is any clearing needed?
+			glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
 			glClear(GL_COLOR_BUFFER_BIT);
 			for (size_t i = 0; i < static_cast<size_t>(lights_nb); ++i) {
 				auto const& lightTransform = lightTransforms[i];
@@ -725,7 +889,10 @@ edan35::Assignment2::run()
 			bonobo::displayTexture({-0.45f, -0.95f}, {-0.05f, -0.55f}, textures[toU(Texture::GBufferSpecular)],           samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 			bonobo::displayTexture({ 0.05f, -0.95f}, { 0.45f, -0.55f}, textures[toU(Texture::GBufferWorldSpaceNormal)],   samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 			bonobo::displayTexture({ 0.55f, -0.95f}, { 0.95f, -0.55f}, textures[toU(Texture::DepthBuffer)],               samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height), true, mCamera.mNear, mCamera.mFar);
-			bonobo::displayTexture({-0.95f,  0.55f}, {-0.55f,  0.95f}, textures[toU(Texture::ShadowMap)],                 samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height), true, lightProjectionNearPlane, lightProjectionFarPlane);
+			
+			// Display the ssao buffer, positioned in the top left
+			bonobo::displayTexture({-0.95f,  0.55f}, {-0.55f,  0.95f}, textures[toU(Texture::ssaoColorBuffer)],                 samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
+								   
 			bonobo::displayTexture({-0.45f,  0.55f}, {-0.05f,  0.95f}, textures[toU(Texture::LightDiffuseContribution)],  samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 			bonobo::displayTexture({ 0.05f,  0.55f}, { 0.45f,  0.95f}, textures[toU(Texture::LightSpecularContribution)], samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 		}
@@ -849,6 +1016,10 @@ edan35::Assignment2::run()
 	fill_gbuffer_shader = 0u;
 	glDeleteProgram(fallback_shader);
 	fallback_shader = 0u;
+	
+	// Add new shaders to cleanup here
+	glDeleteProgram(ssao_shader);
+	ssao_shader = 0u;
 }
 
 int main()
@@ -903,6 +1074,22 @@ Textures createTextures(GLsizei framebuffer_width, GLsizei framebuffer_height)
 	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::Result)]);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::Result)], "Final result");
+	
+	// Configure gPosition texture
+	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::GBufferPosition)]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_FLOAT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	
+	//configure ssaoColorBUffer texture
+	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssaoColorBuffer)]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, framebuffer_width, framebuffer_height, 0, GL_RED, GL_FLOAT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	
+	// More texture definitions can come here:
 
 	glBindTexture(GL_TEXTURE_2D, 0u);
 	return textures;
@@ -948,13 +1135,18 @@ FBOs createFramebufferObjects(Textures const& textures)
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[toU(Texture::GBufferDiffuse)], 0);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, textures[toU(Texture::GBufferSpecular)], 0);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, textures[toU(Texture::GBufferWorldSpaceNormal)], 0);
+	// Add position texture to gbuffer FBO as color attachment 3
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT3, GL_TEXTURE_2D, textures[toU(Texture::GBufferPosition)], 0);
+	
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, textures[toU(Texture::DepthBuffer)], 0);
 	glReadBuffer(GL_NONE); // Disable reading back from the colour attachments, as unnecessary in this assignment.
+	
 	// Configure the mapping from fragment shader outputs to colour attachments.
-	std::array<GLenum, 3> const gbuffer_draws = {
+	std::array<GLenum, 4> const gbuffer_draws = {
 		GL_COLOR_ATTACHMENT0, // The fragment shader output at location 0 will be written to colour attachment 0 (i.e. the diffuse texture).
 		GL_COLOR_ATTACHMENT1, // The fragment shader output at location 1 will be written to colour attachment 1 (i.e. the specular texture).
-		GL_COLOR_ATTACHMENT2  // The fragment shader output at location 2 will be written to colour attachment 2 (i.e. the normal texture).
+		GL_COLOR_ATTACHMENT2,  // The fragment shader output at location 2 will be written to colour attachment 2 (i.e. the normal texture).
+		GL_COLOR_ATTACHMENT3 // Our new position texture is now at location 3 and is available in the fragment shader
 	};
 	glDrawBuffers(static_cast<GLsizei>(gbuffer_draws.size()), gbuffer_draws.data());
 	validate_fbo("GBuffer");
@@ -993,6 +1185,16 @@ FBOs createFramebufferObjects(Textures const& textures)
 	glDrawBuffer(GL_COLOR_ATTACHMENT0); // The fragment shader output at location 0 will be written to colour attachment 0 (i.e. the rendering result texture).
 	validate_fbo("Final with depth");
 	utils::opengl::debug::nameObject(GL_FRAMEBUFFER, fbos[toU(FBO::FinalWithDepth)], "Cone wireframe");
+	
+	// SSAO framebuffer object definition
+	glBindFramebuffer(GL_FRAMEBUFFER, fbos[toU(FBO::ssaoFBO)]);
+	// Bind the ssaoColorBuffer texture to color attachment 0
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[toU(Texture::ssaoColorBuffer)], 0);
+	glDrawBuffer(GL_COLOR_ATTACHMENT0);
+	validate_fbo("SSAO");
+	utils::opengl::debug::nameObject(GL_FRAMEBUFFER, fbos[toU(FBO::ssaoFBO)], "SSAO");
+	
+	// Other new FBO's can be defined here:
 
 	glBindFramebuffer(GL_FRAMEBUFFER, 0u);
 	return fbos;
@@ -1108,6 +1310,19 @@ void fillAccumulateLightsShaderLocations(GLuint accumulate_lights_shader, Accumu
 	glUniformBlockBinding(accumulate_lights_shader, locations.ubo_CameraViewProjTransforms, toU(UBO::CameraViewProjTransforms));
 	glUniformBlockBinding(accumulate_lights_shader, locations.ubo_LightViewProjTransforms, toU(UBO::LightViewProjTransforms));
 }
+
+// Define the fill ssao shader function
+void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations)
+{
+	locations.GBufferPosition = glGetUniformLocation(ssao_shader, "gPosition");
+	locations.GBufferWorldSpaceNormal = glGetUniformLocation(ssao_shader, "gNormal");
+	locations.NoiseTexture = glGetUniformLocation(ssao_shader, "texNoise");
+	locations.samples = glGetUniformLocation(ssao_shader, "samples[0]");
+	locations.projection = glGetUniformLocation(ssao_shader, "projection");
+	locations.noiseScale = glGetUniformLocation(ssao_shader, "noiseScale");
+}
+
+// Other shader fills can be defined here:
 
 bonobo::mesh_data
 loadCone()
