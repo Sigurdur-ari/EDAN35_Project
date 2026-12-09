@@ -20,8 +20,10 @@
 
 #include <array>
 #include <clocale>
+#include <cmath>
 #include <cstdlib>
 #include <stdexcept>
+#include <vector>
 
 #include <random>
 #include <iostream>
@@ -121,6 +123,14 @@ namespace
 		GLuint specular_texture_id{ 0u };
 		GLuint normals_texture_id{ 0u };
 		GLuint opacity_texture_id{ 0u };
+	};
+
+	struct MovableObject
+	{
+		std::string name;
+		std::vector<bonobo::mesh_data> geometry;
+		std::vector<GeometryTextureData> texture_data;
+		TRSTransformf transform;
 	};
 
 	struct GBufferShaderLocations
@@ -265,6 +275,43 @@ edan35::Assignment2::run()
 	auto const cone_geometry = loadCone();
 	Node cone;
 	cone.set_geometry(cone_geometry);
+
+	//
+	// Setup movable geometry (starting with a sphere)
+	//
+	auto const sphere_geometry = bonobo::loadObjects(config::resources_path("scenes/sphere.obj"));
+	if (sphere_geometry.empty()) {
+		LogError("Failed to load the sphere model");
+		return;
+	}
+	GLuint const sphere_diffuse_texture  = bonobo::loadTexture2D(config::resources_path("planets/2k_earth_daymap.jpg"));
+	GLuint const sphere_specular_texture = bonobo::loadTexture2D(config::resources_path("planets/2k_earth_specular_map.png"));
+	GLuint const sphere_normals_texture  = bonobo::loadTexture2D(config::resources_path("planets/2k_earth_normal_map.png"));
+
+	std::vector<MovableObject> movable_objects;
+	{
+		MovableObject sphere_object;
+		sphere_object.name = "Movable Sphere";
+		sphere_object.geometry = sphere_geometry;
+		sphere_object.texture_data.reserve(sphere_geometry.size());
+		for (std::size_t i = 0; i < sphere_geometry.size(); ++i) {
+			GeometryTextureData data;
+			data.diffuse_texture_id  = sphere_diffuse_texture;
+			data.specular_texture_id = sphere_specular_texture;
+			data.normals_texture_id  = sphere_normals_texture;
+			sphere_object.texture_data.emplace_back(std::move(data));
+		}
+		movable_objects.emplace_back(std::move(sphere_object));
+	}
+
+	glm::vec3 sphere_position(0.0f, 1.0f, 0.0f); // In metres (scaled by constant::scale_lengths)
+	float sphere_scale = 0.4f;                   // Radius in metres
+	float sphere_rotation_y = 0.0f;
+	float sphere_move_speed = 2.5f;              // Metres per second
+	float sphere_anim_time = 0.0f;
+	bool sphere_auto_animate = false;
+	bool sphere_auto_rotate = true;
+	bool sphere_camera_relative = true;
 
 	//
 	// Setup the camera
@@ -522,6 +569,68 @@ edan35::Assignment2::run()
 		inputHandler.Advance();
 		mCamera.Update(deltaTimeUs, inputHandler);
 
+		//
+		// Update movable sphere independently from the camera
+		//
+		{
+			float const dt = std::chrono::duration<float>(deltaTimeUs).count();
+
+			if (!inputHandler.IsKeyboardCapturedByUI()) {
+				float move_forward = 0.0f;
+				float move_right = 0.0f;
+				float move_up = 0.0f;
+
+				if ((inputHandler.GetKeycodeState(GLFW_KEY_UP) & PRESSED) || (inputHandler.GetKeycodeState(GLFW_KEY_I) & PRESSED))
+					move_forward += 1.0f;
+				if ((inputHandler.GetKeycodeState(GLFW_KEY_DOWN) & PRESSED) || (inputHandler.GetKeycodeState(GLFW_KEY_K) & PRESSED))
+					move_forward -= 1.0f;
+				if ((inputHandler.GetKeycodeState(GLFW_KEY_RIGHT) & PRESSED) || (inputHandler.GetKeycodeState(GLFW_KEY_L) & PRESSED))
+					move_right += 1.0f;
+				if ((inputHandler.GetKeycodeState(GLFW_KEY_LEFT) & PRESSED) || (inputHandler.GetKeycodeState(GLFW_KEY_J) & PRESSED))
+					move_right -= 1.0f;
+				if ((inputHandler.GetKeycodeState(GLFW_KEY_PAGE_UP) & PRESSED) || (inputHandler.GetKeycodeState(GLFW_KEY_O) & PRESSED))
+					move_up += 1.0f;
+				if ((inputHandler.GetKeycodeState(GLFW_KEY_PAGE_DOWN) & PRESSED) || (inputHandler.GetKeycodeState(GLFW_KEY_U) & PRESSED))
+					move_up -= 1.0f;
+
+				glm::vec3 move_dir(0.0f);
+				if (sphere_camera_relative) {
+					glm::vec3 cam_front = mCamera.mWorld.GetFront();
+					cam_front.y = 0.0f;
+					cam_front = (glm::dot(cam_front, cam_front) > 1e-6f) ? glm::normalize(cam_front) : glm::vec3(0.0f, 0.0f, -1.0f);
+
+					glm::vec3 cam_right = mCamera.mWorld.GetRight();
+					cam_right.y = 0.0f;
+					cam_right = (glm::dot(cam_right, cam_right) > 1e-6f) ? glm::normalize(cam_right) : glm::vec3(1.0f, 0.0f, 0.0f);
+
+					move_dir = cam_front * move_forward + cam_right * move_right + glm::vec3(0.0f, 1.0f, 0.0f) * move_up;
+				} else {
+					move_dir = glm::vec3(move_right, move_up, -move_forward);
+				}
+
+				if (glm::dot(move_dir, move_dir) > 0.0f) {
+					sphere_auto_animate = false;
+					sphere_position += glm::normalize(move_dir) * sphere_move_speed * dt;
+				}
+			}
+
+			if (sphere_auto_animate) {
+				sphere_anim_time += dt;
+				sphere_position.x = 2.0f * std::cos(sphere_anim_time);
+				sphere_position.y = 1.2f + 0.4f * std::sin(2.0f * sphere_anim_time);
+				sphere_position.z = 1.0f * std::sin(sphere_anim_time);
+			}
+
+			if (sphere_auto_rotate) {
+				sphere_rotation_y += 0.6f * dt;
+			}
+
+			auto& sphere_transform = movable_objects[0].transform;
+			sphere_transform.SetTranslate(sphere_position * constant::scale_lengths);
+			sphere_transform.SetRotateY(sphere_rotation_y);
+			sphere_transform.SetScale(sphere_scale * constant::scale_lengths);
+		}
+
 		// Define the world to view camera matrix used to transform the position and normal to view space for ssao
 		camera_view_proj_transforms.world_to_view = mCamera.GetWorldToViewMatrix();
 		camera_view_proj_transforms.view_projection = mCamera.GetWorldToClipMatrix();
@@ -603,50 +712,59 @@ edan35::Assignment2::run()
 			glUniform1i(fill_gbuffer_shader_locations.specular_texture, 1);
 			glUniform1i(fill_gbuffer_shader_locations.normals_texture, 2);
 			glUniform1i(fill_gbuffer_shader_locations.opacity_texture, 3);
-			for (std::size_t i = 0; i < sponza_geometry.size(); ++i)
-			{
-				auto const& geometry = sponza_geometry[i];
-				auto const& texture_data = sponza_geometry_texture_data[i];
 
-				utils::opengl::debug::beginDebugGroup(geometry.name);
-
-				auto const vertex_model_to_world = glm::mat4(1.0f);
-				auto const normal_model_to_world = glm::mat4(1.0f);
+			auto const draw_gbuffer_meshes = [&](std::vector<bonobo::mesh_data> const& geometries,
+			                                     std::vector<GeometryTextureData> const& textures_data,
+			                                     glm::mat4 const& vertex_model_to_world,
+			                                     glm::mat4 const& normal_model_to_world) {
+				auto const default_sampler = samplers[toU(Sampler::Nearest)];
+				auto const mipmap_sampler = samplers[toU(Sampler::Mipmaps)];
 
 				glUniformMatrix4fv(fill_gbuffer_shader_locations.vertex_model_to_world, 1, GL_FALSE, glm::value_ptr(vertex_model_to_world));
 				glUniformMatrix4fv(fill_gbuffer_shader_locations.normal_model_to_world, 1, GL_FALSE, glm::value_ptr(normal_model_to_world));
 
-				auto const default_sampler = samplers[toU(Sampler::Nearest)];
-				auto const mipmap_sampler = samplers[toU(Sampler::Mipmaps)];
+				for (std::size_t idx = 0; idx < geometries.size(); ++idx)
+				{
+					auto const& geometry = geometries[idx];
+					auto const& texture_data = textures_data[idx];
 
-				glUniform1i(fill_gbuffer_shader_locations.has_diffuse_texture, texture_data.diffuse_texture_id != 0u ? 1 : 0);
-				glBindSampler(0u, texture_data.diffuse_texture_id != 0u ? mipmap_sampler : default_sampler);
-				glActiveTexture(GL_TEXTURE0);
-				glBindTexture(GL_TEXTURE_2D, texture_data.diffuse_texture_id != 0u ? texture_data.diffuse_texture_id : debug_texture_id);
+					utils::opengl::debug::beginDebugGroup(geometry.name);
 
-				glUniform1i(fill_gbuffer_shader_locations.has_specular_texture, texture_data.specular_texture_id != 0u ? 1 : 0);
-				glBindSampler(1u, texture_data.specular_texture_id != 0u ? mipmap_sampler : default_sampler);
-				glActiveTexture(GL_TEXTURE1);
-				glBindTexture(GL_TEXTURE_2D, texture_data.specular_texture_id != 0u ? texture_data.specular_texture_id : debug_texture_id);
+					glUniform1i(fill_gbuffer_shader_locations.has_diffuse_texture, texture_data.diffuse_texture_id != 0u ? 1 : 0);
+					glBindSampler(0u, texture_data.diffuse_texture_id != 0u ? mipmap_sampler : default_sampler);
+					glActiveTexture(GL_TEXTURE0);
+					glBindTexture(GL_TEXTURE_2D, texture_data.diffuse_texture_id != 0u ? texture_data.diffuse_texture_id : debug_texture_id);
 
-				glUniform1i(fill_gbuffer_shader_locations.has_normals_texture, texture_data.normals_texture_id != 0u ? 1 : 0);
-				glBindSampler(2u, texture_data.normals_texture_id != 0u ? mipmap_sampler : default_sampler);
-				glActiveTexture(GL_TEXTURE2);
-				glBindTexture(GL_TEXTURE_2D, texture_data.normals_texture_id != 0u ? texture_data.normals_texture_id : debug_texture_id);
+					glUniform1i(fill_gbuffer_shader_locations.has_specular_texture, texture_data.specular_texture_id != 0u ? 1 : 0);
+					glBindSampler(1u, texture_data.specular_texture_id != 0u ? mipmap_sampler : default_sampler);
+					glActiveTexture(GL_TEXTURE1);
+					glBindTexture(GL_TEXTURE_2D, texture_data.specular_texture_id != 0u ? texture_data.specular_texture_id : debug_texture_id);
 
-				glUniform1i(fill_gbuffer_shader_locations.has_opacity_texture, texture_data.opacity_texture_id != 0u ? 1 : 0);
-				glBindSampler(3u, texture_data.opacity_texture_id != 0u ? mipmap_sampler : default_sampler);
-				glActiveTexture(GL_TEXTURE3);
-				glBindTexture(GL_TEXTURE_2D, texture_data.opacity_texture_id != 0u ? texture_data.opacity_texture_id : debug_texture_id);
+					glUniform1i(fill_gbuffer_shader_locations.has_normals_texture, texture_data.normals_texture_id != 0u ? 1 : 0);
+					glBindSampler(2u, texture_data.normals_texture_id != 0u ? mipmap_sampler : default_sampler);
+					glActiveTexture(GL_TEXTURE2);
+					glBindTexture(GL_TEXTURE_2D, texture_data.normals_texture_id != 0u ? texture_data.normals_texture_id : debug_texture_id);
 
-				glBindVertexArray(geometry.vao);
-				if (geometry.ibo != 0u)
-					glDrawElements(geometry.drawing_mode, geometry.indices_nb, GL_UNSIGNED_INT, reinterpret_cast<GLvoid const*>(0x0));
-				else
-					glDrawArrays(geometry.drawing_mode, 0, geometry.vertices_nb);
+					glUniform1i(fill_gbuffer_shader_locations.has_opacity_texture, texture_data.opacity_texture_id != 0u ? 1 : 0);
+					glBindSampler(3u, texture_data.opacity_texture_id != 0u ? mipmap_sampler : default_sampler);
+					glActiveTexture(GL_TEXTURE3);
+					glBindTexture(GL_TEXTURE_2D, texture_data.opacity_texture_id != 0u ? texture_data.opacity_texture_id : debug_texture_id);
 
+					glBindVertexArray(geometry.vao);
+					if (geometry.ibo != 0u)
+						glDrawElements(geometry.drawing_mode, geometry.indices_nb, GL_UNSIGNED_INT, reinterpret_cast<GLvoid const*>(0x0));
+					else
+						glDrawArrays(geometry.drawing_mode, 0, geometry.vertices_nb);
 
-				utils::opengl::debug::endDebugGroup();
+					utils::opengl::debug::endDebugGroup();
+				}
+			};
+
+			draw_gbuffer_meshes(sponza_geometry, sponza_geometry_texture_data, glm::mat4(1.0f), glm::mat4(1.0f));
+			for (auto const& obj : movable_objects) {
+				auto const vertex_model_to_world = obj.transform.GetMatrix();
+				auto const normal_model_to_world = glm::transpose(obj.transform.GetMatrixInverse());
+				draw_gbuffer_meshes(obj.geometry, obj.texture_data, vertex_model_to_world, normal_model_to_world);
 			}
 			glBindTexture(GL_TEXTURE_2D, 0);
 			glBindVertexArray(0u);
@@ -759,29 +877,37 @@ edan35::Assignment2::run()
 				glUseProgram(fill_shadowmap_shader);
 				glUniform1i(fill_shadowmap_shader_locations.light_index, static_cast<int>(i));
 				glUniform1i(fill_shadowmap_shader_locations.opacity_texture, 0);
-				for (std::size_t i = 0; i < sponza_geometry.size(); ++i)
-				{
-					auto const& geometry = sponza_geometry[i];
-					auto const& texture_data = sponza_geometry_texture_data[i];
 
-					utils::opengl::debug::beginDebugGroup(geometry.name);
-
-					auto const vertex_model_to_world = glm::mat4(1.0f);
+				auto const draw_shadowmap_meshes = [&](std::vector<bonobo::mesh_data> const& geometries,
+				                                       std::vector<GeometryTextureData> const& textures_data,
+				                                       glm::mat4 const& vertex_model_to_world) {
 					glUniformMatrix4fv(fill_shadowmap_shader_locations.vertex_model_to_world, 1, GL_FALSE, glm::value_ptr(vertex_model_to_world));
 
-					glUniform1i(fill_shadowmap_shader_locations.has_opacity_texture, texture_data.opacity_texture_id != 0u ? 1 : 0);
-					glBindSampler(0u, texture_data.opacity_texture_id != 0u ? samplers[toU(Sampler::Mipmaps)] : samplers[toU(Sampler::Nearest)]);
-					glActiveTexture(GL_TEXTURE0);
-					glBindTexture(GL_TEXTURE_2D, texture_data.opacity_texture_id != 0u ? texture_data.opacity_texture_id : debug_texture_id);
+					for (std::size_t idx = 0; idx < geometries.size(); ++idx)
+					{
+						auto const& geometry = geometries[idx];
+						auto const& texture_data = textures_data[idx];
 
-					glBindVertexArray(geometry.vao);
-					if (geometry.ibo != 0u)
-						glDrawElements(geometry.drawing_mode, geometry.indices_nb, GL_UNSIGNED_INT, reinterpret_cast<GLvoid const*>(0x0));
-					else
-						glDrawArrays(geometry.drawing_mode, 0, geometry.vertices_nb);
+						utils::opengl::debug::beginDebugGroup(geometry.name);
 
+						glUniform1i(fill_shadowmap_shader_locations.has_opacity_texture, texture_data.opacity_texture_id != 0u ? 1 : 0);
+						glBindSampler(0u, texture_data.opacity_texture_id != 0u ? samplers[toU(Sampler::Mipmaps)] : samplers[toU(Sampler::Nearest)]);
+						glActiveTexture(GL_TEXTURE0);
+						glBindTexture(GL_TEXTURE_2D, texture_data.opacity_texture_id != 0u ? texture_data.opacity_texture_id : debug_texture_id);
 
-					utils::opengl::debug::endDebugGroup();
+						glBindVertexArray(geometry.vao);
+						if (geometry.ibo != 0u)
+							glDrawElements(geometry.drawing_mode, geometry.indices_nb, GL_UNSIGNED_INT, reinterpret_cast<GLvoid const*>(0x0));
+						else
+							glDrawArrays(geometry.drawing_mode, 0, geometry.vertices_nb);
+
+						utils::opengl::debug::endDebugGroup();
+					}
+				};
+
+				draw_shadowmap_meshes(sponza_geometry, sponza_geometry_texture_data, glm::mat4(1.0f));
+				for (auto const& obj : movable_objects) {
+					draw_shadowmap_meshes(obj.geometry, obj.texture_data, obj.transform.GetMatrix());
 				}
 				glBindTexture(GL_TEXTURE_2D, 0);
 				glBindVertexArray(0u);
@@ -1019,6 +1145,23 @@ edan35::Assignment2::run()
 			ImGui::Checkbox("Show basis", &show_basis);
 			ImGui::SliderFloat("Basis thickness scale", &basis_thickness_scale, 0.0f, 100.0f);
 			ImGui::SliderFloat("Basis length scale", &basis_length_scale, 0.0f, 100.0f);
+			ImGui::Separator();
+			ImGui::Text("Movable Sphere");
+			ImGui::TextDisabled("Camera: WASD + Q/E + LMB");
+			ImGui::TextDisabled("Sphere: Arrows (or IJKL) + U/O (PgUp/PgDn)");
+			ImGui::DragFloat3("Sphere position (m)", glm::value_ptr(sphere_position), 0.05f, -20.0f, 20.0f);
+			ImGui::SliderFloat("Sphere radius (m)", &sphere_scale, 0.1f, 3.0f);
+			ImGui::SliderFloat("Sphere speed (m/s)", &sphere_move_speed, 0.5f, 10.0f);
+			ImGui::Checkbox("Camera-relative sphere controls", &sphere_camera_relative);
+			ImGui::Checkbox("Auto-animate sphere", &sphere_auto_animate);
+			ImGui::Checkbox("Auto-rotate sphere", &sphere_auto_rotate);
+			if (ImGui::Button("Reset sphere")) {
+				sphere_position = glm::vec3(0.0f, 1.0f, 0.0f);
+				sphere_scale = 0.4f;
+				sphere_rotation_y = 0.0f;
+				sphere_anim_time = 0.0f;
+				sphere_auto_animate = false;
+			}
 		}
 		ImGui::End();
 
@@ -1048,6 +1191,9 @@ edan35::Assignment2::run()
 		first_frame = false;
 	}
 
+	glDeleteTextures(1, &sphere_diffuse_texture);
+	glDeleteTextures(1, &sphere_specular_texture);
+	glDeleteTextures(1, &sphere_normals_texture);
 	glDeleteBuffers(static_cast<GLsizei>(ubos.size()), ubos.data());
 	glDeleteQueries(static_cast<GLsizei>(elapsed_time_queries.size()), elapsed_time_queries.data());
 	glDeleteSamplers(static_cast<GLsizei>(samplers.size()), samplers.data());
