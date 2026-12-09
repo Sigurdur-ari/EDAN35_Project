@@ -22,11 +22,10 @@ void main()
 	vec3 light_d = texelFetch(light_d_texture,  pixel_coord, 0).rgb;
 	vec3 light_s = texelFetch(light_s_texture,  pixel_coord, 0).rgb;
 	
-	// Fetch the value in the ssao texture
+	// Fetch the value in the ssao texture and add it to the final calculation
 	float ao = texelFetch(ssao_texture, pixel_coord, 0).r;
 	
-	// Occlusion should be added here i think??
 	const vec3 ambient = vec3(0.85);
 
-	frag_color =  vec4(ao * (ambient + light_d) * diffuse + light_s * specular, 1.0);
+	frag_color = vec4(ao * (ambient + light_d) * diffuse + light_s * specular, 1.0);
 }

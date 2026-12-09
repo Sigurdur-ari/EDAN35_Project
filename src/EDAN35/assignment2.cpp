@@ -57,6 +57,7 @@ namespace
 		// Add new textures here to the enum class
 		GBufferPosition,
 		ssaoColorBuffer,
+		ssaoBlurColorBuffer,
 		Count
 	};
 	using Textures = std::array<GLuint, toU(Texture::Count)>;
@@ -79,6 +80,7 @@ namespace
 		FinalWithDepth,
 		// Add new FBO's here to the enum class
 		ssaoFBO,
+		ssaoBlurFBO,
 		Count
 	};
 	using FBOs = std::array<GLuint, toU(FBO::Count)>;
@@ -181,6 +183,15 @@ namespace
 		GLuint noiseScale{ 0u };
 	};
 	void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations);
+
+	//
+	// SSAO blur shader locations definitions
+	//
+	struct SSAOBlurShaderLocations
+	{
+		GLuint ssaoTexture{ 0u };
+	};
+	void fillSSAOBlurShaderLocations(GLuint ssao_blur_shader, SSAOBlurShaderLocations& locations);
 
 
 
@@ -359,6 +370,21 @@ edan35::Assignment2::run()
 	}
 	SSAOShaderLocations ssao_shader_locations;
 	fillSSAOShaderLocations(ssao_shader, ssao_shader_locations);
+	
+	//
+	// load the ssao blur shader, with the ssao vertex shader
+	//
+	GLuint ssao_blur_shader = 0u;
+	program_manager.CreateAndRegisterProgram("SSAO Blur",
+											 { { ShaderType::vertex, "EDAN35/ssao.vert" },
+											   { ShaderType::fragment, "EDAN35/ssao_blur.frag" } },
+											 ssao_blur_shader);
+	if (ssao_blur_shader == 0u) {
+		LogError("Failed to load ssao blur shader");
+		return;
+	}
+	SSAOBlurShaderLocations ssao_blur_shader_locations;
+	fillSSAOBlurShaderLocations(ssao_blur_shader, ssao_blur_shader_locations);
 
 	auto const set_uniforms = [](GLuint /*program*/){};
 
@@ -686,6 +712,24 @@ edan35::Assignment2::run()
 			glBindSampler(1u, 0u);
 			glBindSampler(0u, 0u);
 			
+			//
+			// Blur the ssao texture
+			//
+			
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::ssaoBlurFBO)]);
+			glViewport(0, 0, framebuffer_width, framebuffer_height);
+			glUseProgram(ssao_blur_shader);
+			
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssaoColorBuffer)]);
+			glBindSampler(0, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(ssao_blur_shader_locations.ssaoTexture, 0);
+			
+			bonobo::drawFullscreen();
+			
+			glUseProgram(0u);
+			glBindSampler(0u, 0u);
+			
 
 			//
 			// Pass 2: Generate shadowmaps and accumulate lights' contribution
@@ -825,7 +869,7 @@ edan35::Assignment2::run()
 			bind_texture_with_sampler(GL_TEXTURE_2D, 2, resolve_deferred_shader, "light_d_texture", textures[toU(Texture::LightDiffuseContribution)], samplers[toU(Sampler::Nearest)]);
 			bind_texture_with_sampler(GL_TEXTURE_2D, 3, resolve_deferred_shader, "light_s_texture", textures[toU(Texture::LightSpecularContribution)], samplers[toU(Sampler::Nearest)]);
 			// Bind SSAO texture
-			bind_texture_with_sampler(GL_TEXTURE_2D, 4, resolve_deferred_shader, "ssao_texture", textures[toU(Texture::ssaoColorBuffer)], samplers[toU(Sampler::Nearest)]);
+			bind_texture_with_sampler(GL_TEXTURE_2D, 4, resolve_deferred_shader, "ssao_texture", textures[toU(Texture::ssaoBlurColorBuffer)], samplers[toU(Sampler::Nearest)]);
 
 			bonobo::drawFullscreen();
 
@@ -894,8 +938,10 @@ edan35::Assignment2::run()
 			
 			// Display the ssao buffer, positioned in the top left
 			bonobo::displayTexture({-0.95f,  0.55f}, {-0.55f,  0.95f}, textures[toU(Texture::ssaoColorBuffer)],                 samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
-								   
-			bonobo::displayTexture({-0.45f,  0.55f}, {-0.05f,  0.95f}, textures[toU(Texture::LightDiffuseContribution)],  samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
+			// Display the blurred ssao buffer, positioned top middle
+			bonobo::displayTexture({-0.45f,  0.55f}, {-0.05f,  0.95f}, textures[toU(Texture::ssaoBlurColorBuffer)],  samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
+			
+			
 			bonobo::displayTexture({ 0.05f,  0.55f}, { 0.45f,  0.95f}, textures[toU(Texture::LightSpecularContribution)], samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 		}
 
@@ -1022,6 +1068,8 @@ edan35::Assignment2::run()
 	// Add new shaders to cleanup here
 	glDeleteProgram(ssao_shader);
 	ssao_shader = 0u;
+	glDeleteProgram(ssao_blur_shader);
+	ssao_blur_shader = 0u;
 }
 
 int main()
@@ -1085,13 +1133,19 @@ Textures createTextures(GLsizei framebuffer_width, GLsizei framebuffer_height)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	
-	//configure ssaoColorBUffer texture
+	// Configure ssaoColorBUffer texture
 	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssaoColorBuffer)]);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, framebuffer_width, framebuffer_height, 0, GL_RED, GL_FLOAT, nullptr);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	
 	// More texture definitions can come here:
+	
+	// Configure ssaoBlurColorBuffer texture
+	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssaoBlurColorBuffer)]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, framebuffer_width, framebuffer_height, 0, GL_RED, GL_FLOAT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 
 	glBindTexture(GL_TEXTURE_2D, 0u);
 	return textures;
@@ -1197,6 +1251,14 @@ FBOs createFramebufferObjects(Textures const& textures)
 	utils::opengl::debug::nameObject(GL_FRAMEBUFFER, fbos[toU(FBO::ssaoFBO)], "SSAO");
 	
 	// Other new FBO's can be defined here:
+	
+	// SSAO blur framebuffer
+	glBindFramebuffer(GL_FRAMEBUFFER, fbos[toU(FBO::ssaoBlurFBO)]);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[toU(Texture::ssaoBlurColorBuffer)], 0);
+	glDrawBuffer(GL_COLOR_ATTACHMENT0);
+	validate_fbo("SSAO Blur");
+	utils::opengl::debug::nameObject(GL_FRAMEBUFFER, fbos[toU(FBO::ssaoBlurFBO)], "SSAO Blur");
+	
 
 	glBindFramebuffer(GL_FRAMEBUFFER, 0u);
 	return fbos;
@@ -1325,6 +1387,12 @@ void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations)
 }
 
 // Other shader fills can be defined here:
+
+// Define the fill ssao blur shader function
+void fillSSAOBlurShaderLocations(GLuint ssao_blur_shader, SSAOBlurShaderLocations& locations)
+{
+	locations.ssaoTexture = glGetUniformLocation(ssao_blur_shader, "ssao_texture");
+}
 
 bonobo::mesh_data
 loadCone()
