@@ -824,6 +824,8 @@ edan35::Assignment2::run()
 			bind_texture_with_sampler(GL_TEXTURE_2D, 1, resolve_deferred_shader, "specular_texture", textures[toU(Texture::GBufferSpecular)], samplers[toU(Sampler::Nearest)]);
 			bind_texture_with_sampler(GL_TEXTURE_2D, 2, resolve_deferred_shader, "light_d_texture", textures[toU(Texture::LightDiffuseContribution)], samplers[toU(Sampler::Nearest)]);
 			bind_texture_with_sampler(GL_TEXTURE_2D, 3, resolve_deferred_shader, "light_s_texture", textures[toU(Texture::LightSpecularContribution)], samplers[toU(Sampler::Nearest)]);
+			// Bind SSAO texture
+			bind_texture_with_sampler(GL_TEXTURE_2D, 4, resolve_deferred_shader, "ssao_texture", textures[toU(Texture::ssaoColorBuffer)], samplers[toU(Sampler::Nearest)]);
 
 			bonobo::drawFullscreen();
 
