@@ -187,6 +187,20 @@ namespace
 		GLuint color_bleeding_texture{ 0u };
 	};
 	void fillSSAOBlurShaderLocations(GLuint ssao_blur_shader, SSAOBlurShaderLocations& locations);
+
+	//
+	// Resolve shaders
+	//
+	struct ResolveShaderLocations
+	{
+		GLuint toggle_ssao{ 0u };
+		GLuint toggle_ssdo{ 0u };
+		GLuint toggle_bounces{ 0u };
+		GLuint ambient_strength{ 0u };
+	};
+	void fillResolveShaderLocations(GLuint resolve_shader, ResolveShaderLocations& locations);
+
+
 } // namespace
 
 edan35::Assignment2::Assignment2(WindowManager& windowManager) :
@@ -361,6 +375,14 @@ edan35::Assignment2::run()
 		LogError("Failed to load deferred resolution shader");
 		return;
 	}
+	ResolveShaderLocations resolve_shader_locations;
+	fillResolveShaderLocations(resolve_deferred_shader, resolve_shader_locations);
+	// Initiate resolve uniforms
+	bool show_ssao = false;
+	bool show_ssdo = false;
+	bool show_indirect = false;
+	glm::vec3 ambient_strength = glm::vec3(0.4f);
+	
 	
 	//
 	// load the ssao shader
@@ -896,6 +918,12 @@ edan35::Assignment2::run()
 			bind_texture_with_sampler(GL_TEXTURE_2D, 3, resolve_deferred_shader, "ssao_texture", textures[toU(Texture::ssaoBlurColorBuffer)], samplers[toU(Sampler::Nearest)]);
 			bind_texture_with_sampler(GL_TEXTURE_2D, 4, resolve_deferred_shader, "ssdo_texture", textures[toU(Texture::ssdoDirectLighting)], samplers[toU(Sampler::Nearest)]);
 			bind_texture_with_sampler(GL_TEXTURE_2D, 5, resolve_deferred_shader, "indirect_texture", textures[toU(Texture::ssdoBlurIndirectBounces)], samplers[toU(Sampler::Nearest)]);
+			
+			glUniform1i(resolve_shader_locations.toggle_ssao, show_ssao);
+			glUniform1i(resolve_shader_locations.toggle_ssdo, show_ssdo);
+			glUniform1i(resolve_shader_locations.toggle_bounces, show_indirect);
+			glUniform3f(resolve_shader_locations.ambient_strength, ambient_strength.x, ambient_strength.y, ambient_strength.z);
+			
 
 			bonobo::drawFullscreen();
 
@@ -1047,6 +1075,18 @@ edan35::Assignment2::run()
 				sphere_anim_time = 0.0f;
 				sphere_auto_animate = false;
 			}
+		}
+		ImGui::End();
+		
+		// Algorithm gui
+		opened = ImGui::Begin("Select Algorithms", nullptr, ImGuiWindowFlags_None);
+		if (opened) {
+			ImGui::Checkbox("SSAO", &show_ssao);
+			ImGui::Checkbox("Directional Occlusion", &show_ssdo);
+			ImGui::Checkbox("Indirect bounces / color bleeding", &show_indirect);
+			ImGui::Separator();
+			ImGui::SliderFloat("Ambient strength", &ambient_strength.r, 0.0f, 1.0f);
+			ambient_strength = glm::vec3(ambient_strength.r);
 		}
 		ImGui::End();
 
@@ -1455,5 +1495,14 @@ void fillSSAOBlurShaderLocations(GLuint ssao_blur_shader, SSAOBlurShaderLocation
 	locations.ssaoTexture = glGetUniformLocation(ssao_blur_shader, "ssao_texture");
 	locations.ssdo_texture = glGetUniformLocation(ssao_blur_shader, "ssdo_texture");
 	locations.color_bleeding_texture = glGetUniformLocation(ssao_blur_shader, "color_bleeding_texture");
+}
+
+// Define the fill resolve shader function
+void fillResolveShaderLocations(GLuint resolve_shader, ResolveShaderLocations& locations)
+{
+	locations.toggle_ssao = glGetUniformLocation(resolve_shader, "toggle_ssao");
+	locations.toggle_ssdo = glGetUniformLocation(resolve_shader, "toggle_ssdo");
+	locations.toggle_bounces = glGetUniformLocation(resolve_shader, "toggle_bounces");
+	locations.ambient_strength = glGetUniformLocation(resolve_shader, "ambient_strength");
 }
 } // namespace
