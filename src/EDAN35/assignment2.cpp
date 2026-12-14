@@ -30,14 +30,10 @@
 
 namespace constant
 {
-	constexpr uint32_t shadowmap_res_x = 1024;
-	constexpr uint32_t shadowmap_res_y = 1024;
-
 	constexpr float  scale_lengths       = 100.0f; // The scene is expressed in centimetres rather than metres, hence the x100.
 
-	constexpr size_t lights_nb           = 4;
-	constexpr float  light_intensity     = 72.0f * (scale_lengths * scale_lengths);
-	constexpr float  light_angle_falloff = glm::radians(37.0f);
+	constexpr size_t lights_nb           = 2;
+	constexpr float  light_intensity     = 35.0f * (scale_lengths * scale_lengths);
 }
 
 namespace
@@ -49,12 +45,11 @@ namespace
 
 	enum class Texture : uint32_t {
 		DepthBuffer = 0u,
-		ShadowMap,
 		GBufferDiffuse,
 		GBufferSpecular,
 		GBufferWorldSpaceNormal,
-		LightDiffuseContribution,
-		LightSpecularContribution,
+		PointLight0,
+		PointLight1,
 		Result,
 		// Add new textures here to the enum class
 		GBufferPosition,
@@ -78,7 +73,6 @@ namespace
 
 	enum class FBO : uint32_t {
 		GBuffer = 0u,
-		ShadowMap,
 		LightAccumulation,
 		Resolve,
 		FinalWithDepth,
@@ -92,10 +86,9 @@ namespace
 
 	enum class ElapsedTimeQuery : uint32_t {
 		GbufferGeneration = 0u,
-		ShadowMap0Generation,
-		Light0Accumulation = ShadowMap0Generation + static_cast<uint32_t>(constant::lights_nb),
-		Resolve = Light0Accumulation + static_cast<uint32_t>(constant::lights_nb),
-		ConeWireframe,
+		DirectLighting,
+		SSAO,
+		Resolve,
 		GUI,
 		CopyToFramebuffer,
 		Count
@@ -105,7 +98,6 @@ namespace
 
 	enum class UBO : uint32_t {
 		CameraViewProjTransforms = 0u,
-		LightViewProjTransforms,
 		Count
 	};
 	using UBOs = std::array<GLuint, toU(UBO::Count)>;
@@ -153,36 +145,15 @@ namespace
 	};
 	void fillGBufferShaderLocations(GLuint gbuffer_shader, GBufferShaderLocations& locations);
 
-	struct FillShadowmapShaderLocations
+	struct DirectLightingShaderLocations
 	{
-		GLuint ubo_LightViewProjTransforms{ 0u };
-		GLuint light_index{ 0u };
-		GLuint vertex_model_to_world{ 0u };
-		GLuint opacity_texture{ 0u };
-		GLuint has_opacity_texture{ 0u };
+		GLuint gPosition{ 0u };
+		GLuint gNormal{ 0u };
+		GLuint light_positions{ 0u };
+		GLuint light_colors{ 0u };
+		GLuint light_intensities{ 0u };
 	};
-	void fillShadowmapShaderLocations(GLuint shadowmap_shader, FillShadowmapShaderLocations& locations);
-
-	struct AccumulateLightsShaderLocations
-	{
-		GLuint ubo_CameraViewProjTransforms{ 0u };
-		GLuint ubo_LightViewProjTransforms{ 0u };
-		GLuint light_index{ 0u };
-		GLuint vertex_model_to_world{ 0u };
-		GLuint vertex_world_to_clip{ 0u };
-		GLuint vertex_clip_to_world{ 0u };
-		GLuint depth_texture{ 0u };
-		GLuint normal_texture{ 0u };
-		GLuint shadow_texture{ 0u };
-		GLuint camera_position{ 0u };
-		GLuint inverse_screen_resolution{ 0u };
-		GLuint light_color{ 0u };
-		GLuint light_position{ 0u };
-		GLuint light_direction{ 0u };
-		GLuint light_intensity{ 0u };
-		GLuint light_angle_falloff{ 0u };
-	};
-	void fillAccumulateLightsShaderLocations(GLuint accumulate_lights_shader, AccumulateLightsShaderLocations& locations);
+	void fillDirectLightingShaderLocations(GLuint direct_lighting_shader, DirectLightingShaderLocations& locations);
 
 	//
 	// SSAO shader locations definitions
@@ -208,10 +179,6 @@ namespace
 		GLuint ssaoTexture{ 0u };
 	};
 	void fillSSAOBlurShaderLocations(GLuint ssao_blur_shader, SSAOBlurShaderLocations& locations);
-
-
-
-	bonobo::mesh_data loadCone();
 } // namespace
 
 edan35::Assignment2::Assignment2(WindowManager& windowManager) :
@@ -278,11 +245,6 @@ edan35::Assignment2::run()
 		sponza_geometry_texture_data.emplace_back(std::move(data));
 	}
 
-	auto const cone_geometry = loadCone();
-	Node cone;
-	cone.set_geometry(cone_geometry);
-
-	
 	//
 	// Setup movable geometry (starting with a sphere)
 	//
@@ -294,6 +256,9 @@ edan35::Assignment2::run()
 	GLuint const sphere_diffuse_texture  = bonobo::loadTexture2D(config::resources_path("planets/2k_earth_daymap.jpg"));
 	GLuint const sphere_specular_texture = bonobo::loadTexture2D(config::resources_path("planets/2k_earth_specular_map.png"));
 	GLuint const sphere_normals_texture  = bonobo::loadTexture2D(config::resources_path("planets/2k_earth_normal_map.png"));
+	uint8_t const white_pixel[4] = { 255u, 255u, 255u, 255u };
+	GLuint const sphere_white_texture = bonobo::createTexture(1u, 1u, GL_TEXTURE_2D, GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE, white_pixel);
+	bool sphere_use_white_material = false;
 
 	std::vector<MovableObject> movable_objects;
 	{
@@ -367,29 +332,17 @@ edan35::Assignment2::run()
 	GBufferShaderLocations fill_gbuffer_shader_locations;
 	fillGBufferShaderLocations(fill_gbuffer_shader, fill_gbuffer_shader_locations);
 
-	GLuint fill_shadowmap_shader = 0u;
-	program_manager.CreateAndRegisterProgram("Fill shadow map",
-	                                         { { ShaderType::vertex, "EDAN35/fill_shadowmap.vert" },
-	                                           { ShaderType::fragment, "EDAN35/fill_shadowmap.frag" } },
-	                                         fill_shadowmap_shader);
-	if (fill_shadowmap_shader == 0u) {
-		LogError("Failed to load shadowmap filling shader");
+	GLuint direct_lighting_shader = 0u;
+	program_manager.CreateAndRegisterProgram("Direct lighting",
+	                                         { { ShaderType::vertex, "EDAN35/direct_lighting.vert" },
+	                                           { ShaderType::fragment, "EDAN35/direct_lighting.frag" } },
+	                                         direct_lighting_shader);
+	if (direct_lighting_shader == 0u) {
+		LogError("Failed to load direct lighting shader");
 		return;
 	}
-	FillShadowmapShaderLocations fill_shadowmap_shader_locations;
-	fillShadowmapShaderLocations(fill_shadowmap_shader, fill_shadowmap_shader_locations);
-
-	GLuint accumulate_lights_shader = 0u;
-	program_manager.CreateAndRegisterProgram("Accumulate light",
-	                                         { { ShaderType::vertex, "EDAN35/accumulate_lights.vert" },
-	                                           { ShaderType::fragment, "EDAN35/accumulate_lights.frag" } },
-	                                         accumulate_lights_shader);
-	if (accumulate_lights_shader == 0u) {
-		LogError("Failed to load lights accumulating shader");
-		return;
-	}
-	AccumulateLightsShaderLocations accumulate_light_shader_locations;
-	fillAccumulateLightsShaderLocations(accumulate_lights_shader, accumulate_light_shader_locations);
+	DirectLightingShaderLocations direct_lighting_shader_locations;
+	fillDirectLightingShaderLocations(direct_lighting_shader, direct_lighting_shader_locations);
 
 	GLuint resolve_deferred_shader = 0u;
 	program_manager.CreateAndRegisterProgram("Resolve deferred",
@@ -398,16 +351,6 @@ edan35::Assignment2::run()
 	                                         resolve_deferred_shader);
 	if (resolve_deferred_shader == 0u) {
 		LogError("Failed to load deferred resolution shader");
-		return;
-	}
-
-	GLuint render_light_cones_shader = 0u;
-	program_manager.CreateAndRegisterProgram("Render light cones",
-	                                         { { ShaderType::vertex, "EDAN35/render_light_cones.vert" },
-	                                           { ShaderType::fragment, "EDAN35/render_light_cones.frag" } },
-	                                         render_light_cones_shader);
-	if (render_light_cones_shader == 0u) {
-		LogError("Failed to load light cones rendering shader");
 		return;
 	}
 	
@@ -441,10 +384,7 @@ edan35::Assignment2::run()
 	SSAOBlurShaderLocations ssao_blur_shader_locations;
 	fillSSAOBlurShaderLocations(ssao_blur_shader, ssao_blur_shader_locations);
 
-	auto const set_uniforms = [](GLuint /*program*/){};
-
 	ViewProjTransforms camera_view_proj_transforms;
-	std::array<ViewProjTransforms, constant::lights_nb> light_view_proj_transforms;
 
 	const GLuint debug_texture_id = bonobo::getDebugTextureID();
 
@@ -457,31 +397,20 @@ edan35::Assignment2::run()
 
 
 	//
-	// Setup lights properties
+	// Setup lights properties (two fixed colored point lights on opposite ends of the Sponza corridor)
 	//
-	std::array<TRSTransformf, constant::lights_nb> lightTransforms;
-	std::array<glm::vec3, constant::lights_nb> lightColors;
-	int lights_nb = static_cast<int>(constant::lights_nb);
-	bool are_lights_paused = false;
-
-	for (size_t i = 0; i < static_cast<size_t>(lights_nb); ++i) {
-		lightTransforms[i].SetTranslate(glm::vec3(0.0f, 1.25f, 0.0f) * constant::scale_lengths);
-		lightColors[i] = glm::vec3(0.5f + 0.5f * (static_cast<float>(rand()) / static_cast<float>(RAND_MAX)),
-		                           0.5f + 0.5f * (static_cast<float>(rand()) / static_cast<float>(RAND_MAX)),
-		                           0.5f + 0.5f * (static_cast<float>(rand()) / static_cast<float>(RAND_MAX)));
-	}
-
-	float const lightProjectionNearPlane = 0.01f * constant::scale_lengths;
-	float const lightProjectionFarPlane = 20.0f * constant::scale_lengths;
-	auto lightProjection = glm::perspective(0.5f * glm::pi<float>(),
-	                                        static_cast<float>(constant::shadowmap_res_x) / static_cast<float>(constant::shadowmap_res_y),
-	                                        lightProjectionNearPlane, lightProjectionFarPlane);
-
-	TRSTransformf coneScaleTransform;
-	coneScaleTransform.SetScale(glm::vec3(lightProjectionFarPlane * 0.8f));
-
-	TRSTransformf lightOffsetTransform;
-	lightOffsetTransform.SetTranslate(glm::vec3(0.0f, 0.0f, -0.4f) * constant::scale_lengths);
+	std::array<glm::vec3, constant::lights_nb> lightPositions = {
+		glm::vec3(-5.0f, 2.0f, 0.0f), // Left side of corridor (in metres)
+		glm::vec3( 5.0f, 2.0f, 0.0f)  // Right side of corridor (in metres)
+	};
+	std::array<glm::vec3, constant::lights_nb> lightColors = {
+		glm::vec3(1.0f, 0.3f, 0.25f), // Warm red-coral
+		glm::vec3(0.25f, 0.55f, 1.0f) // Cool blue
+	};
+	std::array<float, constant::lights_nb> lightIntensities = {
+		35.0f,
+		35.0f
+	};
 
 
 	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -493,11 +422,9 @@ edan35::Assignment2::run()
 	glBindFramebuffer(GL_READ_FRAMEBUFFER, fbos[toU(FBO::Resolve)]);
 
 
-	auto seconds_nb = 0.0f;
-	std::array<GLuint64, toU(ElapsedTimeQuery::Count)> pass_elapsed_times;
+	std::array<GLuint64, toU(ElapsedTimeQuery::Count)> pass_elapsed_times{};
 	auto lastTime = std::chrono::high_resolution_clock::now();
 	bool show_textures = true;
-	bool show_cone_wireframe = false;
 
 	bool show_logs = true;
 	bool show_gui = true;
@@ -567,8 +494,6 @@ edan35::Assignment2::run()
 		auto const nowTime = std::chrono::high_resolution_clock::now();
 		auto const deltaTimeUs = std::chrono::duration_cast<std::chrono::microseconds>(nowTime - lastTime);
 		lastTime = nowTime;
-		if (!are_lights_paused)
-			seconds_nb += std::chrono::duration<decltype(seconds_nb)>(deltaTimeUs).count();
 
 		auto& io = ImGui::GetIO();
 		inputHandler.SetUICapture(io.WantCaptureMouse, io.WantCaptureKeyboard);
@@ -638,6 +563,9 @@ edan35::Assignment2::run()
 			sphere_transform.SetTranslate(sphere_position * constant::scale_lengths);
 			sphere_transform.SetRotateY(sphere_rotation_y);
 			sphere_transform.SetScale(sphere_scale * constant::scale_lengths);
+			for (auto& tex_data : movable_objects[0].texture_data) {
+				tex_data.diffuse_texture_id = sphere_use_white_material ? sphere_white_texture : sphere_diffuse_texture;
+			}
 		}
 		
 
@@ -645,8 +573,6 @@ edan35::Assignment2::run()
 		camera_view_proj_transforms.world_to_view = mCamera.GetWorldToViewMatrix();
 		camera_view_proj_transforms.view_projection = mCamera.GetWorldToClipMatrix();
 		camera_view_proj_transforms.view_projection_inverse = mCamera.GetClipToWorldMatrix();
-
-		auto const view_projection = camera_view_proj_transforms.view_projection;
 
 		if (inputHandler.GetKeycodeState(GLFW_KEY_R) & JUST_PRESSED) {
 			shader_reload_failed = !program_manager.ReloadAllPrograms();
@@ -660,10 +586,10 @@ edan35::Assignment2::run()
 			else
 			{
 				fillGBufferShaderLocations(fill_gbuffer_shader, fill_gbuffer_shader_locations);
-				fillShadowmapShaderLocations(fill_shadowmap_shader, fill_shadowmap_shader_locations);
-				fillAccumulateLightsShaderLocations(accumulate_lights_shader, accumulate_light_shader_locations);
-				// Add ssao shader to hotkey reload
+				fillDirectLightingShaderLocations(direct_lighting_shader, direct_lighting_shader_locations);
+				// Add ssao shaders to hotkey reload
 				fillSSAOShaderLocations(ssao_shader, ssao_shader_locations);
+				fillSSAOBlurShaderLocations(ssao_blur_shader, ssao_blur_shader_locations);
 			}
 		}
 		if (inputHandler.GetKeycodeState(GLFW_KEY_F3) & JUST_RELEASED)
@@ -681,26 +607,11 @@ edan35::Assignment2::run()
 		}
 
 
-		for (size_t i = 0; i < static_cast<size_t>(lights_nb); ++i) {
-			auto& lightTransform = lightTransforms[i];
-			lightTransform.SetRotate(glm::two_pi<float>() * static_cast<float>(i) / static_cast<float>(constant::lights_nb) + 0.1f * seconds_nb, glm::vec3(0.0f, 1.0f, 0.0f));
-
-			auto const light_view_matrix = lightOffsetTransform.GetMatrixInverse() * lightTransform.GetMatrixInverse();
-			auto const light_world_matrix = glm::inverse(light_view_matrix) * coneScaleTransform.GetMatrix();
-			auto const light_world_to_clip_matrix = lightProjection * light_view_matrix;
-
-			light_view_proj_transforms[i].view_projection = light_world_to_clip_matrix;
-			light_view_proj_transforms[i].view_projection_inverse = glm::inverse(light_world_to_clip_matrix);
-		}
-
-
 		//
 		// Update per-frame changing UBOs.
 		//
 		glBindBuffer(GL_UNIFORM_BUFFER, ubos[toU(UBO::CameraViewProjTransforms)]);
 		glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(camera_view_proj_transforms), &camera_view_proj_transforms);
-		glBindBuffer(GL_UNIFORM_BUFFER, ubos[toU(UBO::LightViewProjTransforms)]);
-		glBufferSubData(GL_UNIFORM_BUFFER, 0, sizeof(light_view_proj_transforms), light_view_proj_transforms.data());
 		glBindBuffer(GL_UNIFORM_BUFFER, 0u);
 
 
@@ -787,9 +698,60 @@ edan35::Assignment2::run()
 			
 			
 			//
+			// Pass 2: Fullscreen direct point lighting (executed before SSAO/SSDO)
+			//
+			utils::opengl::debug::beginDebugGroup("Direct point lighting");
+			glBeginQuery(GL_TIME_ELAPSED, elapsed_time_queries[toU(ElapsedTimeQuery::DirectLighting)]);
+
+			glDisable(GL_DEPTH_TEST);
+			glDisable(GL_BLEND);
+
+			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::LightAccumulation)]);
+			glViewport(0, 0, framebuffer_width, framebuffer_height);
+			glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
+			glClear(GL_COLOR_BUFFER_BIT);
+
+			glUseProgram(direct_lighting_shader);
+
+			// Transform light positions from world space (cm) into view space (cm) to match GBufferPosition & GBufferNormal
+			std::array<glm::vec3, constant::lights_nb> lightPositionsView;
+			std::array<float, constant::lights_nb> scaledLightIntensities;
+			for (size_t i = 0; i < constant::lights_nb; ++i) {
+				glm::vec4 const worldPos(lightPositions[i] * constant::scale_lengths, 1.0f);
+				lightPositionsView[i] = glm::vec3(camera_view_proj_transforms.world_to_view * worldPos);
+				scaledLightIntensities[i] = lightIntensities[i] * (constant::scale_lengths * constant::scale_lengths);
+			}
+
+			glUniform3fv(direct_lighting_shader_locations.light_positions, static_cast<GLsizei>(constant::lights_nb), glm::value_ptr(lightPositionsView[0]));
+			glUniform3fv(direct_lighting_shader_locations.light_colors, static_cast<GLsizei>(constant::lights_nb), glm::value_ptr(lightColors[0]));
+			glUniform1fv(direct_lighting_shader_locations.light_intensities, static_cast<GLsizei>(constant::lights_nb), scaledLightIntensities.data());
+
+			glActiveTexture(GL_TEXTURE0);
+			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::GBufferPosition)]);
+			glBindSampler(0, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(direct_lighting_shader_locations.gPosition, 0);
+
+			glActiveTexture(GL_TEXTURE1);
+			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::GBufferWorldSpaceNormal)]);
+			glBindSampler(1, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(direct_lighting_shader_locations.gNormal, 1);
+
+			bonobo::drawFullscreen();
+
+			glUseProgram(0u);
+			glBindSampler(1u, 0u);
+			glBindSampler(0u, 0u);
+
+			glEndQuery(GL_TIME_ELAPSED);
+			utils::opengl::debug::endDebugGroup();
+
+
+			//
 			// SSAO pass: Calculate the ambient occlusion value at each pixel using a normal based hemisphere.
 			//
-			
+			utils::opengl::debug::beginDebugGroup("SSAO + Blur");
+			glBeginQuery(GL_TIME_ELAPSED, elapsed_time_queries[toU(ElapsedTimeQuery::SSAO)]);
+
 			// Initiation, bind the ssao framebuffer, clear the color to white (no ao results in white)
 			// and connect the ssao shader
 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::ssaoFBO)]);
@@ -871,140 +833,13 @@ edan35::Assignment2::run()
 			
 			glUseProgram(0u);
 			glBindSampler(0u, 0u);
-			
 
-			//
-			// Pass 2: Generate shadowmaps and accumulate lights' contribution
-			//
-			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::LightAccumulation)]);
-			glViewport(0, 0, framebuffer_width, framebuffer_height);
-			// XXX: Is any clearing needed?
-			glClearColor(0.0f, 0.0f, 0.0f, 0.0f);
-			glClear(GL_COLOR_BUFFER_BIT);
-			for (size_t i = 0; i < static_cast<size_t>(lights_nb); ++i) {
-				auto const& lightTransform = lightTransforms[i];
-				auto const light_view_matrix = lightOffsetTransform.GetMatrixInverse() * lightTransform.GetMatrixInverse();
-				auto const light_world_matrix = glm::inverse(light_view_matrix) * coneScaleTransform.GetMatrix();
-				auto const light_world_to_clip_matrix = lightProjection * light_view_matrix;
-
-				//
-				// Pass 2.1: Generate shadow map for light i
-				//
-				utils::opengl::debug::beginDebugGroup("Create shadow map " + std::to_string(i));
-				glBeginQuery(GL_TIME_ELAPSED, elapsed_time_queries[toU(ElapsedTimeQuery::ShadowMap0Generation) + i]);
-
-				glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::ShadowMap)]);
-				glViewport(0, 0, constant::shadowmap_res_x, constant::shadowmap_res_y);
-				// XXX: Is any clearing needed?
-				glClear(GL_DEPTH_BUFFER_BIT);
-
-				glUseProgram(fill_shadowmap_shader);
-				glUniform1i(fill_shadowmap_shader_locations.light_index, static_cast<int>(i));
-				glUniform1i(fill_shadowmap_shader_locations.opacity_texture, 0);
-
-				auto const draw_shadowmap_meshes = [&](std::vector<bonobo::mesh_data> const& geometries,
-				                                       std::vector<GeometryTextureData> const& textures_data,
-				                                       glm::mat4 const& vertex_model_to_world) {
-					glUniformMatrix4fv(fill_shadowmap_shader_locations.vertex_model_to_world, 1, GL_FALSE, glm::value_ptr(vertex_model_to_world));
-
-					for (std::size_t idx = 0; idx < geometries.size(); ++idx)
-					{
-						auto const& geometry = geometries[idx];
-						auto const& texture_data = textures_data[idx];
-
-						utils::opengl::debug::beginDebugGroup(geometry.name);
-
-						glUniform1i(fill_shadowmap_shader_locations.has_opacity_texture, texture_data.opacity_texture_id != 0u ? 1 : 0);
-						glBindSampler(0u, texture_data.opacity_texture_id != 0u ? samplers[toU(Sampler::Mipmaps)] : samplers[toU(Sampler::Nearest)]);
-						glActiveTexture(GL_TEXTURE0);
-						glBindTexture(GL_TEXTURE_2D, texture_data.opacity_texture_id != 0u ? texture_data.opacity_texture_id : debug_texture_id);
-
-						glBindVertexArray(geometry.vao);
-						if (geometry.ibo != 0u)
-							glDrawElements(geometry.drawing_mode, geometry.indices_nb, GL_UNSIGNED_INT, reinterpret_cast<GLvoid const*>(0x0));
-						else
-							glDrawArrays(geometry.drawing_mode, 0, geometry.vertices_nb);
-
-						utils::opengl::debug::endDebugGroup();
-					}
-				};
-
-				draw_shadowmap_meshes(sponza_geometry, sponza_geometry_texture_data, glm::mat4(1.0f));
-				for (auto const& obj : movable_objects) {
-					draw_shadowmap_meshes(obj.geometry, obj.texture_data, obj.transform.GetMatrix());
-				}
-				glBindTexture(GL_TEXTURE_2D, 0);
-				glBindVertexArray(0u);
-				glUseProgram(0u);
-
-				glEndQuery(GL_TIME_ELAPSED);
-				utils::opengl::debug::endDebugGroup();
-
-
-				glCullFace(GL_FRONT);
-				glEnable(GL_BLEND);
-				glDepthFunc(GL_GREATER);
-				glDepthMask(GL_FALSE);
-				glBlendEquationSeparate(GL_FUNC_ADD, GL_MIN);
-				glBlendFuncSeparate(GL_ONE, GL_ONE, GL_ONE, GL_ONE);
-				//
-				// Pass 2.2: Accumulate light i contribution
-				utils::opengl::debug::beginDebugGroup("Accumulate light " + std::to_string(i));
-				glBeginQuery(GL_TIME_ELAPSED, elapsed_time_queries[toU(ElapsedTimeQuery::Light0Accumulation) + i]);
-
-				glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::LightAccumulation)]);
-				glUseProgram(accumulate_lights_shader);
-				glViewport(0, 0, framebuffer_width, framebuffer_height);
-				// XXX: Is any clearing needed?
-
-				glUniform1i(accumulate_light_shader_locations.light_index, static_cast<int>(i));
-				glUniformMatrix4fv(accumulate_light_shader_locations.vertex_model_to_world, 1, GL_FALSE, glm::value_ptr(light_world_matrix));
-				glUniform3fv(accumulate_light_shader_locations.camera_position, 1, glm::value_ptr(mCamera.mWorld.GetTranslation()));
-				glUniform2f(accumulate_light_shader_locations.inverse_screen_resolution,
-				            1.0f / static_cast<float>(framebuffer_width),
-				            1.0f / static_cast<float>(framebuffer_height));
-				glUniform3fv(accumulate_light_shader_locations.light_color, 1, glm::value_ptr(lightColors[i]));
-				glUniform3fv(accumulate_light_shader_locations.light_position, 1, glm::value_ptr(lightTransform.GetTranslation()));
-				glUniform3fv(accumulate_light_shader_locations.light_direction, 1, glm::value_ptr(lightTransform.GetFront()));
-				glUniform1f(accumulate_light_shader_locations.light_intensity, constant::light_intensity);
-				glUniform1f(accumulate_light_shader_locations.light_angle_falloff, constant::light_angle_falloff);
-
-				glActiveTexture(GL_TEXTURE0);
-				glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::DepthBuffer)]);
-				glUniform1i(accumulate_light_shader_locations.depth_texture, 0);
-				glBindSampler(0, samplers[toU(Sampler::Linear)]);
-
-				glActiveTexture(GL_TEXTURE1);
-				glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::GBufferWorldSpaceNormal)]);
-				glUniform1i(accumulate_light_shader_locations.normal_texture, 1);
-				glBindSampler(1, samplers[toU(Sampler::Linear)]);
-
-				glActiveTexture(GL_TEXTURE2);
-				glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ShadowMap)]);
-				glUniform1i(accumulate_light_shader_locations.shadow_texture, 2);
-				glBindSampler(2, samplers[toU(Sampler::Linear)]);
-
-				glBindVertexArray(cone_geometry.vao);
-				glDrawArrays(cone_geometry.drawing_mode, 0, cone_geometry.vertices_nb);
-
-				glBindVertexArray(0u);
-				glUseProgram(0u);
-				glBindSampler(2u, 0u);
-				glBindSampler(1u, 0u);
-				glBindSampler(0u, 0u);
-
-				glEndQuery(GL_TIME_ELAPSED);
-				utils::opengl::debug::endDebugGroup();
-
-				glDepthMask(GL_TRUE);
-				glDepthFunc(GL_LESS);
-				glDisable(GL_BLEND);
-				glCullFace(GL_BACK);
-			}
+			glEndQuery(GL_TIME_ELAPSED);
+			utils::opengl::debug::endDebugGroup();
 
 
 			//
-			// Pass 3: Compute final image using both the g-buffer and the light accumulation buffer
+			// Pass 3: Compute final image using the g-buffer, point lights, and SSAO
 			//
 			utils::opengl::debug::beginDebugGroup("Resolve");
 			glBeginQuery(GL_TIME_ELAPSED, elapsed_time_queries[toU(ElapsedTimeQuery::Resolve)]);
@@ -1012,14 +847,11 @@ edan35::Assignment2::run()
 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::Resolve)]);
 			glUseProgram(resolve_deferred_shader);
 			glViewport(0, 0, framebuffer_width, framebuffer_height);
-			// XXX: Is any clearing needed?
 
 			bind_texture_with_sampler(GL_TEXTURE_2D, 0, resolve_deferred_shader, "diffuse_texture", textures[toU(Texture::GBufferDiffuse)], samplers[toU(Sampler::Nearest)]);
-			bind_texture_with_sampler(GL_TEXTURE_2D, 1, resolve_deferred_shader, "specular_texture", textures[toU(Texture::GBufferSpecular)], samplers[toU(Sampler::Nearest)]);
-			bind_texture_with_sampler(GL_TEXTURE_2D, 2, resolve_deferred_shader, "light_d_texture", textures[toU(Texture::LightDiffuseContribution)], samplers[toU(Sampler::Nearest)]);
-			bind_texture_with_sampler(GL_TEXTURE_2D, 3, resolve_deferred_shader, "light_s_texture", textures[toU(Texture::LightSpecularContribution)], samplers[toU(Sampler::Nearest)]);
-			// Bind SSAO texture
-			bind_texture_with_sampler(GL_TEXTURE_2D, 4, resolve_deferred_shader, "ssao_texture", textures[toU(Texture::ssaoBlurColorBuffer)], samplers[toU(Sampler::Nearest)]);
+			bind_texture_with_sampler(GL_TEXTURE_2D, 1, resolve_deferred_shader, "point_light_0_texture", textures[toU(Texture::PointLight0)], samplers[toU(Sampler::Nearest)]);
+			bind_texture_with_sampler(GL_TEXTURE_2D, 2, resolve_deferred_shader, "point_light_1_texture", textures[toU(Texture::PointLight1)], samplers[toU(Sampler::Nearest)]);
+			bind_texture_with_sampler(GL_TEXTURE_2D, 3, resolve_deferred_shader, "ssao_texture", textures[toU(Texture::ssaoBlurColorBuffer)], samplers[toU(Sampler::Nearest)]);
 
 			bonobo::drawFullscreen();
 
@@ -1029,36 +861,16 @@ edan35::Assignment2::run()
 			glBindSampler(0, 0u);
 			glUseProgram(0u);
 
+			glEnable(GL_DEPTH_TEST);
+
 			glEndQuery(GL_TIME_ELAPSED);
 			utils::opengl::debug::endDebugGroup();
 		}
 
 
-		auto const show_debug_elements = show_cone_wireframe || show_basis;
-		if (show_debug_elements) {
+		if (show_basis) {
 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::FinalWithDepth)]);
 		}
-
-
-		//
-		// Draw wireframe cones on top of the final image for debugging purposes
-		//
-		glBeginQuery(GL_TIME_ELAPSED, elapsed_time_queries[toU(ElapsedTimeQuery::ConeWireframe)]);
-		if (show_cone_wireframe) {
-			utils::opengl::debug::beginDebugGroup("Draw cone wireframe");
-
-			glDisable(GL_CULL_FACE);
-			glPolygonMode(GL_FRONT_AND_BACK, GL_LINE);
-			for (size_t i = 0; i < lights_nb; ++i) {
-				cone.render(view_projection,
-				            lightTransforms[i].GetMatrix() * lightOffsetTransform.GetMatrix() * coneScaleTransform.GetMatrix(),
-				            render_light_cones_shader, set_uniforms);
-			}
-			glPolygonMode(GL_FRONT_AND_BACK, GL_FILL);
-			glEnable(GL_CULL_FACE);
-			utils::opengl::debug::endDebugGroup();
-		}
-		glEndQuery(GL_TIME_ELAPSED);
 
 
 		utils::opengl::debug::beginDebugGroup("Draw GUI");
@@ -1071,14 +883,14 @@ edan35::Assignment2::run()
 			bonobo::renderBasis(basis_thickness_scale, basis_length_scale, mCamera.GetWorldToClipMatrix());
 		}
 
-		// If the basis and cone wireframe were not shown, FBO::Resolve
+		// If the basis was not shown, FBO::Resolve
 		// is still bound so there is no need to rebind it.
-		if (show_debug_elements) {
+		if (show_basis) {
 			glBindFramebuffer(GL_DRAW_FRAMEBUFFER, fbos[toU(FBO::Resolve)]);
 		}
 
 		//
-		// Output content of the g-buffer as well as of the shadowmap, for debugging purposes
+		// Output content of the g-buffer, SSAO, and direct point lights, for debugging purposes
 		//
 		if (show_textures) {
 			bonobo::displayTexture({-0.95f, -0.95f}, {-0.55f, -0.55f}, textures[toU(Texture::GBufferDiffuse)],            samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
@@ -1087,12 +899,12 @@ edan35::Assignment2::run()
 			bonobo::displayTexture({ 0.55f, -0.95f}, { 0.95f, -0.55f}, textures[toU(Texture::DepthBuffer)],               samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height), true, mCamera.mNear, mCamera.mFar);
 			
 			// Display the ssao buffer, positioned in the top left
-			bonobo::displayTexture({-0.95f,  0.55f}, {-0.55f,  0.95f}, textures[toU(Texture::ssaoColorBuffer)],                 samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
-			// Display the blurred ssao buffer, positioned top middle
-			bonobo::displayTexture({-0.45f,  0.55f}, {-0.05f,  0.95f}, textures[toU(Texture::ssaoBlurColorBuffer)],  samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
-			
-			
-			bonobo::displayTexture({ 0.05f,  0.55f}, { 0.45f,  0.95f}, textures[toU(Texture::ssdoIndirectBounces)], samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
+			bonobo::displayTexture({-0.95f,  0.55f}, {-0.55f,  0.95f}, textures[toU(Texture::ssaoColorBuffer)],           samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
+			// Display the blurred ssao buffer, positioned top middle-left
+			bonobo::displayTexture({-0.45f,  0.55f}, {-0.05f,  0.95f}, textures[toU(Texture::ssaoBlurColorBuffer)],       samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
+			// Display the two direct point light contribution textures
+			bonobo::displayTexture({ 0.05f,  0.55f}, { 0.45f,  0.95f}, textures[toU(Texture::PointLight0)],               samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
+			bonobo::displayTexture({ 0.55f,  0.55f}, { 0.95f,  0.95f}, textures[toU(Texture::PointLight1)],               samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 		}
 
 		//
@@ -1117,32 +929,20 @@ edan35::Assignment2::run()
 				ImGui::TableNextColumn();
 				ImGui::Text("%.3f", pass_elapsed_times[toU(ElapsedTimeQuery::GbufferGeneration)] / 1000000.0f);
 
-				for (std::size_t i = 0; i < lights_nb; ++i) {
-					ImGui::TableNextColumn();
-					ImGui::Text("Light %zu", i);
-					ImGui::TableNextColumn();
-					ImGui::Text("");
+				ImGui::TableNextColumn();
+				ImGui::Text("Direct lighting");
+				ImGui::TableNextColumn();
+				ImGui::Text("%.3f", pass_elapsed_times[toU(ElapsedTimeQuery::DirectLighting)] / 1000000.0f);
 
-					ImGui::TableNextColumn();
-					ImGui::Text("  Shadow map");
-					ImGui::TableNextColumn();
-					ImGui::Text("%.3f", pass_elapsed_times[toU(ElapsedTimeQuery::ShadowMap0Generation) + i] / 1000000.0f);
-
-					ImGui::TableNextColumn();
-					ImGui::Text("  Light accumulation");
-					ImGui::TableNextColumn();
-					ImGui::Text("%.3f", pass_elapsed_times[toU(ElapsedTimeQuery::Light0Accumulation) + i] / 1000000.0f);
-				}
+				ImGui::TableNextColumn();
+				ImGui::Text("SSAO + Blur");
+				ImGui::TableNextColumn();
+				ImGui::Text("%.3f", pass_elapsed_times[toU(ElapsedTimeQuery::SSAO)] / 1000000.0f);
 
 				ImGui::TableNextColumn();
 				ImGui::Text("Resolve");
 				ImGui::TableNextColumn();
 				ImGui::Text("%.3f", pass_elapsed_times[toU(ElapsedTimeQuery::Resolve)] / 1000000.0f);
-
-				ImGui::TableNextColumn();
-				ImGui::Text("Cone wireframe");
-				ImGui::TableNextColumn();
-				ImGui::Text("%.3f", pass_elapsed_times[toU(ElapsedTimeQuery::ConeWireframe)] / 1000000.0f);
 
 				ImGui::TableNextColumn();
 				ImGui::Text("GUI");
@@ -1161,10 +961,23 @@ edan35::Assignment2::run()
 
 		opened = ImGui::Begin("Scene Controls", nullptr, ImGuiWindowFlags_None);
 		if (opened) {
-			ImGui::Checkbox("Pause lights", &are_lights_paused);
-			ImGui::SliderInt("Number of lights", &lights_nb, 1, static_cast<int>(constant::lights_nb));
 			ImGui::Checkbox("Show textures", &show_textures);
-			ImGui::Checkbox("Show light cones wireframe", &show_cone_wireframe);
+			ImGui::Separator();
+			ImGui::Text("Direct Point Lights");
+			for (size_t i = 0; i < constant::lights_nb; ++i) {
+				std::string const label_prefix = "Light " + std::to_string(i);
+				ImGui::ColorEdit3((label_prefix + " color").c_str(), glm::value_ptr(lightColors[i]));
+				ImGui::DragFloat3((label_prefix + " position (m)").c_str(), glm::value_ptr(lightPositions[i]), 0.1f, -20.0f, 20.0f);
+				ImGui::SliderFloat((label_prefix + " intensity").c_str(), &lightIntensities[i], 0.0f, 200.0f);
+			}
+			if (ImGui::Button("Reset lights")) {
+				lightPositions[0] = glm::vec3(-5.0f, 2.0f, 0.0f);
+				lightPositions[1] = glm::vec3( 5.0f, 2.0f, 0.0f);
+				lightColors[0] = glm::vec3(1.0f, 0.3f, 0.25f);
+				lightColors[1] = glm::vec3(0.25f, 0.55f, 1.0f);
+				lightIntensities[0] = 35.0f;
+				lightIntensities[1] = 35.0f;
+			}
 			ImGui::Separator();
 			ImGui::Checkbox("Show basis", &show_basis);
 			ImGui::SliderFloat("Basis thickness scale", &basis_thickness_scale, 0.0f, 100.0f);
@@ -1176,6 +989,7 @@ edan35::Assignment2::run()
 			ImGui::DragFloat3("Sphere position (m)", glm::value_ptr(sphere_position), 0.05f, -20.0f, 20.0f);
 			ImGui::SliderFloat("Sphere radius (m)", &sphere_scale, 0.1f, 3.0f);
 			ImGui::SliderFloat("Sphere speed (m/s)", &sphere_move_speed, 0.5f, 10.0f);
+			ImGui::Checkbox("White matte sphere", &sphere_use_white_material);
 			ImGui::Checkbox("Camera-relative sphere controls", &sphere_camera_relative);
 			ImGui::Checkbox("Auto-animate sphere", &sphere_auto_animate);
 			ImGui::Checkbox("Auto-rotate sphere", &sphere_auto_rotate);
@@ -1215,9 +1029,11 @@ edan35::Assignment2::run()
 		first_frame = false;
 	}
 
+	glDeleteTextures(1, &sphere_white_texture);
 	glDeleteTextures(1, &sphere_diffuse_texture);
 	glDeleteTextures(1, &sphere_specular_texture);
 	glDeleteTextures(1, &sphere_normals_texture);
+	glDeleteTextures(1, &noiseTexture);
 	glDeleteBuffers(static_cast<GLsizei>(ubos.size()), ubos.data());
 	glDeleteQueries(static_cast<GLsizei>(elapsed_time_queries.size()), elapsed_time_queries.data());
 	glDeleteSamplers(static_cast<GLsizei>(samplers.size()), samplers.data());
@@ -1226,10 +1042,8 @@ edan35::Assignment2::run()
 
 	glDeleteProgram(resolve_deferred_shader);
 	resolve_deferred_shader = 0u;
-	glDeleteProgram(accumulate_lights_shader);
-	accumulate_lights_shader = 0u;
-	glDeleteProgram(fill_shadowmap_shader);
-	fill_shadowmap_shader = 0u;
+	glDeleteProgram(direct_lighting_shader);
+	direct_lighting_shader = 0u;
 	glDeleteProgram(fill_gbuffer_shader);
 	fill_gbuffer_shader = 0u;
 	glDeleteProgram(fallback_shader);
@@ -1267,10 +1081,6 @@ Textures createTextures(GLsizei framebuffer_width, GLsizei framebuffer_height)
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH24_STENCIL8, framebuffer_width, framebuffer_height, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
 	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::DepthBuffer)], "Depth buffer");
 
-	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ShadowMap)]);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_DEPTH_COMPONENT32F, constant::shadowmap_res_x, constant::shadowmap_res_y, 0, GL_DEPTH_COMPONENT, GL_FLOAT, nullptr);
-	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::ShadowMap)], "Shadow map");
-
 	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::GBufferDiffuse)]);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::GBufferDiffuse)], "GBuffer diffuse");
@@ -1283,13 +1093,21 @@ Textures createTextures(GLsizei framebuffer_width, GLsizei framebuffer_height)
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
 	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::GBufferWorldSpaceNormal)], "GBuffer normals");
 
-	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::LightDiffuseContribution)]);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::LightDiffuseContribution)], "Light diffuse contribution");
+	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::PointLight0)]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_FLOAT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::PointLight0)], "Point light 0 contribution");
 
-	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::LightSpecularContribution)]);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
-	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::LightSpecularContribution)], "Light specular contribution");
+	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::PointLight1)]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_FLOAT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::PointLight1)], "Point light 1 contribution");
 
 	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::Result)]);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
@@ -1391,24 +1209,18 @@ FBOs createFramebufferObjects(Textures const& textures)
 	validate_fbo("GBuffer");
 	utils::opengl::debug::nameObject(GL_FRAMEBUFFER, fbos[toU(FBO::GBuffer)], "GBuffer");
 
-	glBindFramebuffer(GL_FRAMEBUFFER, fbos[toU(FBO::ShadowMap)]);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, textures[toU(Texture::ShadowMap)], 0);
-	validate_fbo("Shadow map generation");
-	utils::opengl::debug::nameObject(GL_FRAMEBUFFER, fbos[toU(FBO::ShadowMap)], "Shadow map generation");
-
 	glBindFramebuffer(GL_FRAMEBUFFER, fbos[toU(FBO::LightAccumulation)]);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[toU(Texture::LightDiffuseContribution)], 0);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, textures[toU(Texture::LightSpecularContribution)], 0);
-	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_TEXTURE_2D, textures[toU(Texture::DepthBuffer)], 0);
-	glReadBuffer(GL_NONE); // Disable reading back from the colour attachments, as unnecessary in this assignment.
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[toU(Texture::PointLight0)], 0);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, textures[toU(Texture::PointLight1)], 0);
+	glReadBuffer(GL_NONE); // Disable reading back from the colour attachments.
 	// Configure the mapping from fragment shader outputs to colour attachments.
 	std::array<GLenum, 2> const light_accumulation_draws = {
-		GL_COLOR_ATTACHMENT0, // The fragment shader output at location 0 will be written to colour attachment 0 (i.e. the light diffuse contribution texture).
-		GL_COLOR_ATTACHMENT1  // The fragment shader output at location 1 will be written to colour attachment 1 (i.e. the light specular contribution texture).
+		GL_COLOR_ATTACHMENT0, // Point light 0 unoccluded contribution
+		GL_COLOR_ATTACHMENT1  // Point light 1 unoccluded contribution
 	};
 	glDrawBuffers(static_cast<GLsizei>(light_accumulation_draws.size()), light_accumulation_draws.data());
 	validate_fbo("Light accumulation");
-	utils::opengl::debug::nameObject(GL_FRAMEBUFFER, fbos[toU(FBO::LightAccumulation)], "Light acccumulation");
+	utils::opengl::debug::nameObject(GL_FRAMEBUFFER, fbos[toU(FBO::LightAccumulation)], "Direct point lighting");
 
 	glBindFramebuffer(GL_FRAMEBUFFER, fbos[toU(FBO::Resolve)]);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[toU(Texture::Result)], 0);
@@ -1476,23 +1288,20 @@ ElapsedTimeQueries createElapsedTimeQueries()
 		register_query(queries[toU(ElapsedTimeQuery::GbufferGeneration)]);
 		utils::opengl::debug::nameObject(GL_QUERY, queries[toU(ElapsedTimeQuery::GbufferGeneration)], "GBuffer generation");
 
-		for (size_t i = 0; i < constant::lights_nb; ++i)
-		{
-			register_query(queries[toU(ElapsedTimeQuery::ShadowMap0Generation) + i]);
-			utils::opengl::debug::nameObject(GL_QUERY, queries[toU(ElapsedTimeQuery::ShadowMap0Generation) + i], "Shadow map " + std::to_string(i) + " generation");
+		register_query(queries[toU(ElapsedTimeQuery::DirectLighting)]);
+		utils::opengl::debug::nameObject(GL_QUERY, queries[toU(ElapsedTimeQuery::DirectLighting)], "Direct point lighting");
 
-			register_query(queries[toU(ElapsedTimeQuery::Light0Accumulation) + i]);
-			utils::opengl::debug::nameObject(GL_QUERY, queries[toU(ElapsedTimeQuery::Light0Accumulation) + i], "Light" + std::to_string(i) + " accumulation");
-		}
+		register_query(queries[toU(ElapsedTimeQuery::SSAO)]);
+		utils::opengl::debug::nameObject(GL_QUERY, queries[toU(ElapsedTimeQuery::SSAO)], "SSAO + Blur");
 
 		register_query(queries[toU(ElapsedTimeQuery::Resolve)]);
 		utils::opengl::debug::nameObject(GL_QUERY, queries[toU(ElapsedTimeQuery::Resolve)], "Resolve");
 
-		register_query(queries[toU(ElapsedTimeQuery::ConeWireframe)]);
-		utils::opengl::debug::nameObject(GL_QUERY, queries[toU(ElapsedTimeQuery::ConeWireframe)], "Cone wireframe");
-
 		register_query(queries[toU(ElapsedTimeQuery::GUI)]);
 		utils::opengl::debug::nameObject(GL_QUERY, queries[toU(ElapsedTimeQuery::GUI)], "GUI");
+
+		register_query(queries[toU(ElapsedTimeQuery::CopyToFramebuffer)]);
+		utils::opengl::debug::nameObject(GL_QUERY, queries[toU(ElapsedTimeQuery::CopyToFramebuffer)], "Copy to framebuffer");
 	}
 
 	return queries;
@@ -1507,11 +1316,6 @@ UBOs createUniformBufferObjects()
 	glBufferData(GL_UNIFORM_BUFFER, sizeof(ViewProjTransforms), nullptr, GL_STREAM_DRAW);
 	glBindBufferBase(GL_UNIFORM_BUFFER, toU(UBO::CameraViewProjTransforms), ubos[toU(UBO::CameraViewProjTransforms)]);
 	utils::opengl::debug::nameObject(GL_BUFFER, ubos[toU(UBO::CameraViewProjTransforms)], "Camera view-projection transforms");
-
-	glBindBuffer(GL_UNIFORM_BUFFER, ubos[toU(UBO::LightViewProjTransforms)]);
-	glBufferData(GL_UNIFORM_BUFFER, constant::lights_nb * sizeof(ViewProjTransforms), nullptr, GL_STREAM_DRAW);
-	glBindBufferBase(GL_UNIFORM_BUFFER, toU(UBO::LightViewProjTransforms), ubos[toU(UBO::LightViewProjTransforms)]);
-	utils::opengl::debug::nameObject(GL_BUFFER, ubos[toU(UBO::LightViewProjTransforms)], "Light view-projection transforms");
 
 	glBindBuffer(GL_UNIFORM_BUFFER, 0u);
 	return ubos;
@@ -1535,38 +1339,13 @@ void fillGBufferShaderLocations(GLuint gbuffer_shader, GBufferShaderLocations& l
 
 }
 
-void fillShadowmapShaderLocations(GLuint shadowmap_shader, FillShadowmapShaderLocations& locations)
+void fillDirectLightingShaderLocations(GLuint direct_lighting_shader, DirectLightingShaderLocations& locations)
 {
-	locations.ubo_LightViewProjTransforms = glGetUniformBlockIndex(shadowmap_shader, "LightViewProjTransforms");
-	locations.light_index = glGetUniformLocation(shadowmap_shader, "light_index");
-	locations.vertex_model_to_world = glGetUniformLocation(shadowmap_shader, "vertex_model_to_world");
-	locations.opacity_texture = glGetUniformLocation(shadowmap_shader, "opacity_texture");
-	locations.has_opacity_texture = glGetUniformLocation(shadowmap_shader, "has_opacity_texture");
-
-	glUniformBlockBinding(shadowmap_shader, locations.ubo_LightViewProjTransforms, toU(UBO::LightViewProjTransforms));
-}
-
-void fillAccumulateLightsShaderLocations(GLuint accumulate_lights_shader, AccumulateLightsShaderLocations& locations)
-{
-	locations.ubo_CameraViewProjTransforms = glGetUniformBlockIndex(accumulate_lights_shader, "CameraViewProjTransforms");
-	locations.ubo_LightViewProjTransforms = glGetUniformBlockIndex(accumulate_lights_shader, "LightViewProjTransforms");
-	locations.light_index = glGetUniformLocation(accumulate_lights_shader, "light_index");
-	locations.vertex_model_to_world = glGetUniformLocation(accumulate_lights_shader, "vertex_model_to_world");
-	locations.vertex_world_to_clip = glGetUniformLocation(accumulate_lights_shader, "vertex_world_to_clip");
-	locations.vertex_clip_to_world = glGetUniformLocation(accumulate_lights_shader, "vertex_clip_to_world");
-	locations.depth_texture = glGetUniformLocation(accumulate_lights_shader, "depth_texture");
-	locations.normal_texture = glGetUniformLocation(accumulate_lights_shader, "normal_texture");
-	locations.shadow_texture = glGetUniformLocation(accumulate_lights_shader, "shadow_texture");
-	locations.camera_position = glGetUniformLocation(accumulate_lights_shader, "camera_position");
-	locations.inverse_screen_resolution = glGetUniformLocation(accumulate_lights_shader, "inverse_screen_resolution");
-	locations.light_color = glGetUniformLocation(accumulate_lights_shader, "light_color");
-	locations.light_position = glGetUniformLocation(accumulate_lights_shader, "light_position");
-	locations.light_direction = glGetUniformLocation(accumulate_lights_shader, "light_direction");
-	locations.light_intensity = glGetUniformLocation(accumulate_lights_shader, "light_intensity");
-	locations.light_angle_falloff = glGetUniformLocation(accumulate_lights_shader, "light_angle_falloff");
-
-	glUniformBlockBinding(accumulate_lights_shader, locations.ubo_CameraViewProjTransforms, toU(UBO::CameraViewProjTransforms));
-	glUniformBlockBinding(accumulate_lights_shader, locations.ubo_LightViewProjTransforms, toU(UBO::LightViewProjTransforms));
+	locations.gPosition = glGetUniformLocation(direct_lighting_shader, "gPosition");
+	locations.gNormal = glGetUniformLocation(direct_lighting_shader, "gNormal");
+	locations.light_positions = glGetUniformLocation(direct_lighting_shader, "light_positions[0]");
+	locations.light_colors = glGetUniformLocation(direct_lighting_shader, "light_colors[0]");
+	locations.light_intensities = glGetUniformLocation(direct_lighting_shader, "light_intensities[0]");
 }
 
 // Define the fill ssao shader function
@@ -1588,101 +1367,5 @@ void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations)
 void fillSSAOBlurShaderLocations(GLuint ssao_blur_shader, SSAOBlurShaderLocations& locations)
 {
 	locations.ssaoTexture = glGetUniformLocation(ssao_blur_shader, "ssao_texture");
-}
-
-bonobo::mesh_data
-loadCone()
-{
-	bonobo::mesh_data cone;
-	cone.vertices_nb = 65;
-	cone.drawing_mode = GL_TRIANGLE_STRIP;
-	float vertexArrayData[65 * 3] = {
-		0.f, 1.f, -1.f,
-		0.f, 0.f, 0.f,
-		0.38268f, 0.92388f, -1.f,
-		0.f, 0.f, 0.f,
-		0.70711f, 0.70711f, -1.f,
-		0.f, 0.f, 0.f,
-		0.92388f, 0.38268f, -1.f,
-		0.f, 0.f, 0.f,
-		1.f, 0.f, -1.f,
-		0.f, 0.f, 0.f,
-		0.92388f, -0.38268f, -1.f,
-		0.f, 0.f, 0.f,
-		0.70711f, -0.70711f, -1.f,
-		0.f, 0.f, 0.f,
-		0.38268f, -0.92388f, -1.f,
-		0.f, 0.f, 0.f,
-		0.f, -1.f, -1.f,
-		0.f, 0.f, 0.f,
-		-0.38268f, -0.92388f, -1.f,
-		0.f, 0.f, 0.f,
-		-0.70711f, -0.70711f, -1.f,
-		0.f, 0.f, 0.f,
-		-0.92388f, -0.38268f, -1.f,
-		0.f, 0.f, 0.f,
-		-1.f, 0.f, -1.f,
-		0.f, 0.f, 0.f,
-		-0.92388f, 0.38268f, -1.f,
-		0.f, 0.f, 0.f,
-		-0.70711f, 0.70711f, -1.f,
-		0.f, 0.f, 0.f,
-		-0.38268f, 0.92388f, -1.f,
-		0.f, 1.f, -1.f,
-		0.f, 1.f, -1.f,
-		0.38268f, 0.92388f, -1.f,
-		0.f, 1.f, -1.f,
-		0.70711f, 0.70711f, -1.f,
-		0.f, 0.f, -1.f,
-		0.92388f, 0.38268f, -1.f,
-		0.f, 0.f, -1.f,
-		1.f, 0.f, -1.f,
-		0.f, 0.f, -1.f,
-		0.92388f, -0.38268f, -1.f,
-		0.f, 0.f, -1.f,
-		0.70711f, -0.70711f, -1.f,
-		0.f, 0.f, -1.f,
-		0.38268f, -0.92388f, -1.f,
-		0.f, 0.f, -1.f,
-		0.f, -1.f, -1.f,
-		0.f, 0.f, -1.f,
-		-0.38268f, -0.92388f, -1.f,
-		0.f, 0.f, -1.f,
-		-0.70711f, -0.70711f, -1.f,
-		0.f, 0.f, -1.f,
-		-0.92388f, -0.38268f, -1.f,
-		0.f, 0.f, -1.f,
-		-1.f, 0.f, -1.f,
-		0.f, 0.f, -1.f,
-		-0.92388f, 0.38268f, -1.f,
-		0.f, 0.f, -1.f,
-		-0.70711f, 0.70711f, -1.f,
-		0.f, 0.f, -1.f,
-		-0.38268f, 0.92388f, -1.f,
-		0.f, 0.f, -1.f,
-		0.f, 1.f, -1.f,
-		0.f, 0.f, -1.f
-	};
-
-	glGenVertexArrays(1, &cone.vao);
-	assert(cone.vao != 0u);
-	glBindVertexArray(cone.vao);
-	{
-		utils::opengl::debug::nameObject(GL_VERTEX_ARRAY, cone.vao, "Cone VAO");
-
-		glGenBuffers(1, &cone.bo);
-		assert(cone.bo != 0u);
-		glBindBuffer(GL_ARRAY_BUFFER, cone.bo);
-		glBufferData(GL_ARRAY_BUFFER, cone.vertices_nb * 3 * sizeof(float), vertexArrayData, GL_STATIC_DRAW);
-		utils::opengl::debug::nameObject(GL_BUFFER, cone.bo, "Cone VBO");
-
-		glVertexAttribPointer(static_cast<int>(bonobo::shader_bindings::vertices), 3, GL_FLOAT, GL_FALSE, 0, reinterpret_cast<GLvoid const*>(0x0));
-		glEnableVertexAttribArray(static_cast<int>(bonobo::shader_bindings::vertices));
-
-		glBindBuffer(GL_ARRAY_BUFFER, 0u);
-	}
-	glBindVertexArray(0u);
-
-	return cone;
 }
 } // namespace
