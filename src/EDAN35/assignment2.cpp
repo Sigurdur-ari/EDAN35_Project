@@ -55,6 +55,8 @@ namespace
 		GBufferPosition,
 		ssaoColorBuffer,
 		ssaoBlurColorBuffer,
+		ssdoDirectLighting,
+		ssdoIndirectBounces,
 		Count
 	};
 	using Textures = std::array<GLuint, toU(Texture::Count)>;
@@ -117,6 +119,7 @@ namespace
 		GLuint opacity_texture_id{ 0u };
 	};
 
+
 	struct MovableObject
 	{
 		std::string name;
@@ -124,6 +127,7 @@ namespace
 		std::vector<GeometryTextureData> texture_data;
 		TRSTransformf transform;
 	};
+
 
 	struct GBufferShaderLocations
 	{
@@ -162,6 +166,8 @@ namespace
 		GLuint samples{ 0u };
 		GLuint projection{ 0u };
 		GLuint noiseScale{ 0u };
+		GLuint GBufferDiffuse{ 0u };
+		GLuint bounce_strength{ 0u };
 	};
 	void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations);
 
@@ -279,6 +285,7 @@ edan35::Assignment2::run()
 	bool sphere_auto_rotate = true;
 	bool sphere_camera_relative = true;
 
+	
 	//
 	// Setup the camera
 	//
@@ -495,6 +502,7 @@ edan35::Assignment2::run()
 		inputHandler.Advance();
 		mCamera.Update(deltaTimeUs, inputHandler);
 
+		
 		//
 		// Update movable sphere independently from the camera
 		//
@@ -559,6 +567,7 @@ edan35::Assignment2::run()
 				tex_data.diffuse_texture_id = sphere_use_white_material ? sphere_white_texture : sphere_diffuse_texture;
 			}
 		}
+		
 
 		// Define the world to view camera matrix used to transform the position and normal to view space for ssao
 		camera_view_proj_transforms.world_to_view = mCamera.GetWorldToViewMatrix();
@@ -685,6 +694,8 @@ edan35::Assignment2::run()
 			glEndQuery(GL_TIME_ELAPSED);
 			utils::opengl::debug::endDebugGroup();
 			
+			/////
+			
 			
 			//
 			// Pass 2: Fullscreen direct point lighting (executed before SSAO/SSDO)
@@ -766,6 +777,7 @@ edan35::Assignment2::run()
 				static_cast<float>(framebuffer_height) / 4.0f
 			);
 			
+			
 			// Bind the position texture
 			glActiveTexture(GL_TEXTURE0);
 			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::GBufferPosition)]);
@@ -783,6 +795,17 @@ edan35::Assignment2::run()
 			glBindTexture(GL_TEXTURE_2D, noiseTexture);
 			glBindSampler(2, samplers[toU(Sampler::Nearest)]);
 			glUniform1i(ssao_shader_locations.NoiseTexture, 2);
+			
+			// Bind the g-buffer diffuse texture for SSDO
+			glActiveTexture(GL_TEXTURE3);
+			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::GBufferDiffuse)]);
+			glBindSampler(1, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(ssao_shader_locations.GBufferDiffuse, 3);
+			
+			
+			// Bind the bounce strength
+			glUniform1f(ssao_shader_locations.bounce_strength, 1.0f);
+			
 			
 			// Draw the framebuffer using the triangle trick as is used in the resolve pass
 			bonobo::drawFullscreen();
@@ -1097,12 +1120,14 @@ Textures createTextures(GLsizei framebuffer_width, GLsizei framebuffer_height)
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::GBufferPosition)], "G buffer position");
 	
 	// Configure ssaoColorBUffer texture
 	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssaoColorBuffer)]);
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, framebuffer_width, framebuffer_height, 0, GL_RED, GL_FLOAT, nullptr);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::ssaoColorBuffer)], "SSAO color buffer");
 	
 	// More texture definitions can come here:
 	
@@ -1111,6 +1136,17 @@ Textures createTextures(GLsizei framebuffer_width, GLsizei framebuffer_height)
 	glTexImage2D(GL_TEXTURE_2D, 0, GL_R16F, framebuffer_width, framebuffer_height, 0, GL_RED, GL_FLOAT, nullptr);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
 	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::ssaoBlurColorBuffer)], "SSAO blurred color buffer");
+	
+	// Configue directional lighitng texture
+	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssdoDirectLighting)]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::ssdoDirectLighting)], "Direct lighting contribution");
+	
+	// Configure indirect bouncing texture
+	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssdoIndirectBounces)]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::ssdoIndirectBounces)], "Indirect lighting contribution");
 
 	glBindTexture(GL_TEXTURE_2D, 0u);
 	return textures;
@@ -1205,7 +1241,18 @@ FBOs createFramebufferObjects(Textures const& textures)
 	glBindFramebuffer(GL_FRAMEBUFFER, fbos[toU(FBO::ssaoFBO)]);
 	// Bind the ssaoColorBuffer texture to color attachment 0
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[toU(Texture::ssaoColorBuffer)], 0);
-	glDrawBuffer(GL_COLOR_ATTACHMENT0);
+	// Bind the direct and indirect lighting textures for SSDO
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, textures[toU(Texture::ssdoDirectLighting)], 0);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, textures[toU(Texture::ssdoIndirectBounces)], 0);
+	glReadBuffer(GL_NONE);
+	
+	// Configure the mapping from fragment shader outputs to colour attachments.
+	std::array<GLenum, 3> const ssaoBuffer_draws = {
+		GL_COLOR_ATTACHMENT0,
+		GL_COLOR_ATTACHMENT1,
+		GL_COLOR_ATTACHMENT2
+	};
+	glDrawBuffers(static_cast<GLsizei>(ssaoBuffer_draws.size()), ssaoBuffer_draws.data());
 	validate_fbo("SSAO");
 	utils::opengl::debug::nameObject(GL_FRAMEBUFFER, fbos[toU(FBO::ssaoFBO)], "SSAO");
 	
@@ -1310,6 +1357,8 @@ void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations)
 	locations.samples = glGetUniformLocation(ssao_shader, "samples[0]");
 	locations.projection = glGetUniformLocation(ssao_shader, "projection");
 	locations.noiseScale = glGetUniformLocation(ssao_shader, "noiseScale");
+	locations.GBufferDiffuse = glGetUniformLocation(ssao_shader, "gDiffuse");
+	locations.bounce_strength = glGetUniformLocation(ssao_shader, "bounce_strength");
 }
 
 // Other shader fills can be defined here:
