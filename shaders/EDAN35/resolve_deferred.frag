@@ -1,9 +1,8 @@
 #version 410
 
 uniform sampler2D diffuse_texture;
-uniform sampler2D specular_texture;
-uniform sampler2D light_d_texture;
-uniform sampler2D light_s_texture;
+uniform sampler2D point_light_0_texture;
+uniform sampler2D point_light_1_texture;
 
 // Add SSAO texture
 uniform sampler2D ssao_texture;
@@ -16,16 +15,15 @@ void main()
 {
 	ivec2 pixel_coord = ivec2(gl_FragCoord.xy);
 
-	vec3 diffuse = texelFetch(diffuse_texture,  pixel_coord, 0).rgb;
-	vec3 specular = texelFetch(specular_texture, pixel_coord, 0).rgb;
+	vec3 diffuse = texelFetch(diffuse_texture, pixel_coord, 0).rgb;
+	vec3 light_0 = texelFetch(point_light_0_texture, pixel_coord, 0).rgb;
+	vec3 light_1 = texelFetch(point_light_1_texture, pixel_coord, 0).rgb;
 
-	vec3 light_d = texelFetch(light_d_texture,  pixel_coord, 0).rgb;
-	vec3 light_s = texelFetch(light_s_texture,  pixel_coord, 0).rgb;
-	
 	// Fetch the value in the ssao texture and add it to the final calculation
 	float ao = texelFetch(ssao_texture, pixel_coord, 0).r;
-	
-	const vec3 ambient = vec3(0.85);
 
-	frag_color = vec4(ao * (ambient + light_d) * diffuse + light_s * specular, 1.0);
+	const vec3 ambient = vec3(0.2);
+	vec3 direct_lighting = light_0 + light_1;
+
+	frag_color = vec4((ambient * ao + direct_lighting) * diffuse, 1.0);
 }
