@@ -7,11 +7,17 @@
 //
 
 // The ssao texture is the out value of this shader
-layout (location = 0) out float FragColor;
+layout (location = 0) out float ao_scalar;
+// The ssdo textures are also out values
+layout (location = 1) out vec4 direct_lighting_contribution;
+layout (location = 2) out vec4 indirect_bounces_contribution;
+
 
 uniform sampler2D gPosition;
 uniform sampler2D gNormal;
 uniform sampler2D texNoise;
+// Diffuse texture for ssdo
+uniform sampler2D gDiffuse; 
 
 uniform vec3 samples[64];
 uniform mat4 projection;
@@ -29,6 +35,18 @@ int kernelSize = 64;
 // These values are in cm, since our program is defined in cm. 
 float radius = 50.0;
 float bias = 2.0;
+
+// SSDO additions
+// THIS NEEDS TO BE ADDED WHEN LIGHTING PASS IS FINISHED!!!!
+uniform sampler2D direct_light_texture_1;
+uniform sampler2D direct_light_texture_2;
+
+uniform vec3 direct_light_position_1;
+uniform vec3 direct_light_position_2;
+
+uniform float bounce_strength;
+
+float PI = 3.14159265359;
  
 
 // Code heavily inspired from the OpenGL tutorial on ssao
@@ -51,6 +69,9 @@ void main() {
 	
 	// Loop over each sample position in the kernel
 	float occlusion = 0.0;
+	vec3 indirect_lighting = vec3(0.0);
+	vec3 direct_lighting = vec3(0.0);
+	
 	for(int i = 0; i < kernelSize; ++i)
 	{
 		// get sample position
@@ -64,19 +85,85 @@ void main() {
 		offset.xyz = (offset.xyz + 1.0) / 2.0; 	// transform to range [0.0, 1.0]
 		
 		// Find the position/depth of the sample position in the texture
-		float sampleDepth = texture(gPosition, offset.xy).z;
+		vec3 sampleDepth = texture(gPosition, offset.xy).xyz;
 		
 		// Perform a range check to make sure only depth values within the radius affect the ao value
-		float rangeCheck = smoothstep(0.0, 1.0, radius / abs(fragPos.z - sampleDepth));
+		float rangeCheck = smoothstep(0.0, 1.0, radius / abs(fragPos.z - sampleDepth.z));
+		
+		//occlusion += (sampleDepth >= samplePos.z + bias ? 1.0 : 0.0) * rangeCheck;
+		
 		// Check if the offset position is further away than the visible sample position
-		// and accumulate the occlusion value accordingly
-		occlusion += (sampleDepth >= samplePos.z + bias ? 1.0 : 0.0) * rangeCheck;
+		// state whether there is an occluder in front of the sample point
+		bool is_occluder = sampleDepth.z >= samplePos.z + bias;
+		
+		// Condition check to accumulate ssao, ssdo and indirect bounces
+		if(is_occluder){
+			// Accumulate the AO value
+			occlusion += 1.0 * rangeCheck;
+			
+			// Look up position, normal and color of occluder for indirect bouncing
+			vec3 occluder_position = sampleDepth;
+			vec3 occluder_normal = texture(gNormal, offset.xy).rgb * 2.0 - 1.0;
+			occluder_normal = normalize(occluder_normal);
+			vec3 occluder_diffuse_color = texture(gDiffuse, offset.xy).rgb;
+			
+			// Find direct lighting from each light on occluder
+			vec3 occluder_direct_1 = texture(direct_light_texture_1, offset.xy).rgb;
+			vec3 occluder_direct_2 = texture(direct_light_texture_2, offset.xy).rgb;
+			
+			///
+			/// CHANGE TO DIRECT LIGHTING WHEN AVAILABLE
+			///
+			vec3 occluder_radiance = occluder_diffuse_color;
+			
+			// find direction from occluder to fragment and its distance
+			vec3 occluder_to_frag = fragPos - occluder_position;
+			float dist = length(occluder_to_frag);
+			occluder_to_frag = normalize(occluder_to_frag);
+			
+			// Angles between fragment -> occluder and normals
+			float cos_frag = max(dot(normal, -occluder_to_frag), 0.0);
+			float cos_occ = max(dot(occluder_normal, occluder_to_frag), 0.0);
+			
+			// AREA COSINE DISTANCE CALCULATIONS
+			float patch_area = (PI * pow(radius, 2)) / kernelSize;
+			float res = (patch_area * cos_frag * cos_occ) / max(pow(dist, 2), 1.0);
+			
+			// Also add a range check to the bounces like the ssao
+			float bounce_range_check = smoothstep(0.0, radius, dist);
+			
+			// Accumulate the indirect lighting.
+			indirect_lighting += occluder_radiance * res * bounce_range_check;
+			
+		}
+		else{
+			/**
+			// Directional occlusion calculated here, since the sample point is not an occluder
+			vec3 sample_position = samplePos;
+			
+			vec3 light_1_dir = direct_light_position_1 - fragPos;
+			vec3 light_2_dir = direct_light_position_2 - fragPos;
+			
+			float visibility_1 = 0.0;
+			float visibility_2 = 0.0;
+			float lambda = radius/16.0;
+			for(int i = 1; i <= 16; i++){
+				vec3 pos_1 = fragpos + light_1_dir * lambda*i;
+				vec3 pos_2 = fragpos + light_2_dir * lambda*i;
+				
+				
+			}
+			 */
+		}
 	}
 	// Normalize the occlusion value by the size of the kernel and subtract it from 1.0
 	// to be able to directly use it as a scalar
 	occlusion = 1.0 - (occlusion / kernelSize);
 
 	// Save the occlusion factor of this fragment into the texture
-	FragColor = occlusion;
+	ao_scalar = occlusion;
+	
+	// Sacve indirect bounces
+	indirect_bounces_contribution = vec4(indirect_lighting * bounce_strength, 1.0);
 }
 
