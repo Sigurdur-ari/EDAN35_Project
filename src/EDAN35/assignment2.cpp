@@ -206,6 +206,7 @@ namespace
 		GLuint toggle_ssao{ 0u };
 		GLuint toggle_ssdo{ 0u };
 		GLuint toggle_bounces{ 0u };
+		GLuint toggle_direct_lighting{ 0u };
 		GLuint ambient_strength{ 0u };
 	};
 	void fillResolveShaderLocations(GLuint resolve_shader, ResolveShaderLocations& locations);
@@ -388,6 +389,7 @@ edan35::Assignment2::run()
 	ResolveShaderLocations resolve_shader_locations;
 	fillResolveShaderLocations(resolve_deferred_shader, resolve_shader_locations);
 	// Initiate resolve uniforms
+	bool show_direct_lighting = true;
 	bool show_ssao = false;
 	bool show_ssdo = false;
 	bool show_indirect = false;
@@ -958,6 +960,7 @@ edan35::Assignment2::run()
 			glUniform1i(resolve_shader_locations.toggle_ssao, show_ssao);
 			glUniform1i(resolve_shader_locations.toggle_ssdo, show_ssdo);
 			glUniform1i(resolve_shader_locations.toggle_bounces, show_indirect);
+			glUniform1i(resolve_shader_locations.toggle_direct_lighting, show_direct_lighting);
 			glUniform3f(resolve_shader_locations.ambient_strength, ambient_strength.x, ambient_strength.y, ambient_strength.z);
 			
 
@@ -1117,6 +1120,7 @@ edan35::Assignment2::run()
 		// Algorithm gui
 		opened = ImGui::Begin("Select Algorithms", nullptr, ImGuiWindowFlags_None);
 		if (opened) {
+			ImGui::Checkbox("Direct lighting", &show_direct_lighting);
 			ImGui::Checkbox("SSAO", &show_ssao);
 			ImGui::Checkbox("Directional Occlusion", &show_ssdo);
 			ImGui::Checkbox("Indirect bounces / color bleeding", &show_indirect);
@@ -1589,6 +1593,7 @@ void fillResolveShaderLocations(GLuint resolve_shader, ResolveShaderLocations& l
 	locations.toggle_ssao = glGetUniformLocation(resolve_shader, "toggle_ssao");
 	locations.toggle_ssdo = glGetUniformLocation(resolve_shader, "toggle_ssdo");
 	locations.toggle_bounces = glGetUniformLocation(resolve_shader, "toggle_bounces");
+	locations.toggle_direct_lighting = glGetUniformLocation(resolve_shader, "toggle_direct_lighting");
 	locations.ambient_strength = glGetUniformLocation(resolve_shader, "ambient_strength");
 }
 } // namespace

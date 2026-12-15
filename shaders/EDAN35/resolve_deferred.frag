@@ -40,8 +40,12 @@ void main()
 	}
 	
 	vec3 direct_lighting = vec3(0.0);
-	if(toggle_ssdo){
-		direct_lighting = texelFetch(ssdo_texture, pixel_coord, 0).rgb;
+	if (toggle_direct_lighting) {
+		if (toggle_ssdo) {
+			direct_lighting = texelFetch(ssdo_texture, pixel_coord, 0).rgb;
+		} else {
+			direct_lighting = light_0 + light_1;
+		}
 	}
 	
 	vec3 indirect_bounces = vec3(0.0);

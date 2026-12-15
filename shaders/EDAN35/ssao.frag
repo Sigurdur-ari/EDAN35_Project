@@ -119,6 +119,14 @@ float calculate_visibility(vec3 frag_pos, vec3 normal, vec3 light_pos){
 void main() {
 	// Get the fragment position from the position texture
 	vec3 fragPos = texture(gPosition, fs_in.texcoord).xyz;
+
+	// Early-out for empty background pixels (no geometry written to GBufferPosition)
+	if (dot(fragPos, fragPos) < 1e-6) {
+		ao_scalar = 1.0;
+		direct_lighting_contribution = vec4(0.0);
+		indirect_bounces_contribution = vec4(0.0);
+		return;
+	}
 	
 	// Get the fragment surface normal from the normal texture and map it back to [-1, 1] and normalize
 	vec3 normal = texture(gNormal, fs_in.texcoord).rgb * 2.0 - 1.0;
