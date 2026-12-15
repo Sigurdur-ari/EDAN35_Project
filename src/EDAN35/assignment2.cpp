@@ -182,6 +182,7 @@ namespace
 		GLuint do_max_dist{ 0u };
 		GLuint do_normal_offset{ 0u };
 		GLuint bounce_strength{ 0u };
+		GLuint do_falloff_start{ 0u };
 	};
 	void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations);
 
@@ -415,8 +416,9 @@ edan35::Assignment2::run()
 
 	float do_bias = 0.3;
 	int do_steps = 50;
-	int do_max_dist = 40;
+	float do_max_dist = 40.0;
 	float do_normal_offset = 0.5;
+	float do_falloff_start = 0.3;
 
 	float bounce_strength = 1.0;
 	
@@ -882,8 +884,10 @@ edan35::Assignment2::run()
 			
 			glUniform1f(ssao_shader_locations.do_bias, do_bias);
 			glUniform1i(ssao_shader_locations.do_steps, do_steps);
-			glUniform1i(ssao_shader_locations.do_max_dist, do_max_dist);
+			glUniform1f(ssao_shader_locations.do_max_dist, do_max_dist);
 			glUniform1f(ssao_shader_locations.do_normal_offset, do_normal_offset);
+			glUniform1f(ssao_shader_locations.do_falloff_start, do_falloff_start);
+			
 			
 			glUniform1f(ssao_shader_locations.bounce_strength, bounce_strength);
 			
@@ -1142,9 +1146,10 @@ edan35::Assignment2::run()
 			ImGui::Text("SSDO parameters");
 			ImGui::Separator();
 			ImGui::SliderInt("Raymarching Steps", &do_steps, 5, 128);
-			ImGui::SliderInt("Max distance", &do_max_dist, 5, 200);
+			ImGui::SliderFloat("Max distance", &do_max_dist, 5.0, 200.0);
 			ImGui::SliderFloat("SSDO bias", &do_bias, 0.0f, 3.0f);
 			ImGui::SliderFloat("Normal Offset", &do_normal_offset, 0.0f, 5.0f);
+			ImGui::SliderFloat("Shadow falloff start", &do_falloff_start, 0.0f, 1.0f);
 			if (ImGui::Button("Reset SSDO")) {
 				do_bias = 0.3;
 				do_steps = 50;
@@ -1565,6 +1570,7 @@ void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations)
 	locations.do_max_dist = glGetUniformLocation(ssao_shader, "do_max_dist");
 	locations.do_normal_offset = glGetUniformLocation(ssao_shader, "do_normal_offset");
 	locations.bounce_strength = glGetUniformLocation(ssao_shader, "bounce_strength");
+	locations.do_falloff_start = glGetUniformLocation(ssao_shader, "do_falloff_start");
 }
 
 // Other shader fills can be defined here:
