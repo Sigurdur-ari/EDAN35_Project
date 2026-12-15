@@ -56,7 +56,9 @@ namespace
 		ssaoColorBuffer,
 		ssaoBlurColorBuffer,
 		ssdoDirectLighting,
+		ssdoBlurDirectLighting,
 		ssdoIndirectBounces,
+		ssdoBlurIndirectBounces,
 		Count
 	};
 	using Textures = std::array<GLuint, toU(Texture::Count)>;
@@ -167,9 +169,22 @@ namespace
 		GLuint projection{ 0u };
 		GLuint noiseScale{ 0u };
 		GLuint GBufferDiffuse{ 0u };
+		GLuint direct_light_texture_1{ 0u };
+		GLuint direct_light_texture_2{ 0u };
+		GLuint direct_light_position_1{ 0u };
+		GLuint direct_light_position_2{ 0u };
+		GLuint kernelSize{ 0u };
+		GLuint ssao_radius{ 0u };
+		GLuint ssao_bias{ 0u };
+		GLuint ssao_strength{ 0u };
+		GLuint do_bias{ 0u };
+		GLuint do_steps{ 0u };
+		GLuint do_max_dist{ 0u };
+		GLuint do_normal_offset{ 0u };
 		GLuint bounce_strength{ 0u };
 	};
 	void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations);
+
 
 	//
 	// SSAO blur shader locations definitions
@@ -177,8 +192,24 @@ namespace
 	struct SSAOBlurShaderLocations
 	{
 		GLuint ssaoTexture{ 0u };
+		GLuint ssdo_texture{ 0u };
+		GLuint color_bleeding_texture{ 0u };
 	};
 	void fillSSAOBlurShaderLocations(GLuint ssao_blur_shader, SSAOBlurShaderLocations& locations);
+
+	//
+	// Resolve shaders
+	//
+	struct ResolveShaderLocations
+	{
+		GLuint toggle_ssao{ 0u };
+		GLuint toggle_ssdo{ 0u };
+		GLuint toggle_bounces{ 0u };
+		GLuint ambient_strength{ 0u };
+	};
+	void fillResolveShaderLocations(GLuint resolve_shader, ResolveShaderLocations& locations);
+
+
 } // namespace
 
 edan35::Assignment2::Assignment2(WindowManager& windowManager) :
@@ -353,6 +384,14 @@ edan35::Assignment2::run()
 		LogError("Failed to load deferred resolution shader");
 		return;
 	}
+	ResolveShaderLocations resolve_shader_locations;
+	fillResolveShaderLocations(resolve_deferred_shader, resolve_shader_locations);
+	// Initiate resolve uniforms
+	bool show_ssao = false;
+	bool show_ssdo = false;
+	bool show_indirect = false;
+	glm::vec3 ambient_strength = glm::vec3(0.4f);
+	
 	
 	//
 	// load the ssao shader
@@ -368,6 +407,20 @@ edan35::Assignment2::run()
 	}
 	SSAOShaderLocations ssao_shader_locations;
 	fillSSAOShaderLocations(ssao_shader, ssao_shader_locations);
+	// Initiate ssao uniform values
+	int kernelSize = 64;
+	float radius = 50.0;
+	float bias = 3.0;
+	float ao_strength = 1.0;
+
+	float do_bias = 0.3;
+	int do_steps = 50;
+	int do_max_dist = 40;
+	float do_normal_offset = 0.5;
+
+	float bounce_strength = 1.0;
+	
+	
 	
 	//
 	// load the ssao blur shader, with the ssao vertex shader
@@ -396,6 +449,7 @@ edan35::Assignment2::run()
 	};
 
 
+	
 	//
 	// Setup lights properties (two fixed colored point lights on opposite ends of the Sponza corridor)
 	//
@@ -408,9 +462,10 @@ edan35::Assignment2::run()
 		glm::vec3(0.25f, 0.55f, 1.0f) // Cool blue
 	};
 	std::array<float, constant::lights_nb> lightIntensities = {
-		35.0f,
-		35.0f
+		20.0f,
+		20.0f
 	};
+	
 
 
 	glClearColor(0.0f, 0.0f, 0.0f, 1.0f);
@@ -424,7 +479,7 @@ edan35::Assignment2::run()
 
 	std::array<GLuint64, toU(ElapsedTimeQuery::Count)> pass_elapsed_times{};
 	auto lastTime = std::chrono::high_resolution_clock::now();
-	bool show_textures = true;
+	bool show_textures = false;
 
 	bool show_logs = true;
 	bool show_gui = true;
@@ -445,7 +500,7 @@ edan35::Assignment2::run()
 	std::uniform_real_distribution<float> randomFloats(0.0, 1.0); // random floats between [0.0, 1.0]
 	std::default_random_engine generator;
 	std::vector<glm::vec3> ssaoKernel;
-	for (unsigned int i = 0; i < 64; ++i)
+	for (unsigned int i = 0; i < kernelSize; ++i)
 	{
 		glm::vec3 sample(
 			randomFloats(generator) * 2.0 - 1.0,
@@ -456,7 +511,7 @@ edan35::Assignment2::run()
 		sample *= randomFloats(generator);
 		 
 		// Scale the samples to make samples closer to the fragment have more weight.
-		float scale = (float)i / 64.0;
+		float scale = (float)i / (float)kernelSize;
 		scale   = lerp(0.1f, 1.0f, scale * scale);
 		sample *= scale;
 		ssaoKernel.push_back(sample);
@@ -749,7 +804,7 @@ edan35::Assignment2::run()
 			//
 			// SSAO pass: Calculate the ambient occlusion value at each pixel using a normal based hemisphere.
 			//
-			utils::opengl::debug::beginDebugGroup("SSAO + Blur");
+			utils::opengl::debug::beginDebugGroup("SSAO + SSDO + Blur");
 			glBeginQuery(GL_TIME_ELAPSED, elapsed_time_queries[toU(ElapsedTimeQuery::SSAO)]);
 
 			// Initiation, bind the ssao framebuffer, clear the color to white (no ao results in white)
@@ -762,7 +817,7 @@ edan35::Assignment2::run()
 			glUseProgram(ssao_shader);
 			
 			// Bind the normal hemisphere samples as a uniform
-			glUniform3fv(ssao_shader_locations.samples, 64, glm::value_ptr(ssaoKernel[0]));
+			glUniform3fv(ssao_shader_locations.samples, kernelSize, glm::value_ptr(ssaoKernel[0]));
 			
 			// Bind projection matrix as a uniform
 			glm::mat4 projection = camera_view_proj_transforms.view_projection * glm::inverse(camera_view_proj_transforms.world_to_view);
@@ -799,12 +854,38 @@ edan35::Assignment2::run()
 			// Bind the g-buffer diffuse texture for SSDO
 			glActiveTexture(GL_TEXTURE3);
 			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::GBufferDiffuse)]);
-			glBindSampler(1, samplers[toU(Sampler::Nearest)]);
+			glBindSampler(3, samplers[toU(Sampler::Nearest)]);
 			glUniform1i(ssao_shader_locations.GBufferDiffuse, 3);
 			
+			// Bind the direct light 1 texture
+			glActiveTexture(GL_TEXTURE4);
+			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::PointLight0)]);
+			glBindSampler(4, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(ssao_shader_locations.direct_light_texture_1, 4);
 			
-			// Bind the bounce strength
-			glUniform1f(ssao_shader_locations.bounce_strength, 1.0f);
+			// Bind the direct light 2 texture
+			glActiveTexture(GL_TEXTURE5);
+			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::PointLight1)]);
+			glBindSampler(5, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(ssao_shader_locations.direct_light_texture_2, 5);
+			
+			// Bind the light positions
+			glUniform3f(ssao_shader_locations.direct_light_position_1, lightPositionsView[0].x, lightPositionsView[0].y, lightPositionsView[0].z);
+			
+			glUniform3f(ssao_shader_locations.direct_light_position_2, lightPositionsView[1].x, lightPositionsView[1].y, lightPositionsView[1].z);
+			
+			// Bind interactable uniforms
+			glUniform1i(ssao_shader_locations.kernelSize, kernelSize);
+			glUniform1f(ssao_shader_locations.ssao_radius, radius);
+			glUniform1f(ssao_shader_locations.ssao_bias, bias);
+			glUniform1f(ssao_shader_locations.ssao_strength, ao_strength);
+			
+			glUniform1f(ssao_shader_locations.do_bias, do_bias);
+			glUniform1i(ssao_shader_locations.do_steps, do_steps);
+			glUniform1i(ssao_shader_locations.do_max_dist, do_max_dist);
+			glUniform1f(ssao_shader_locations.do_normal_offset, do_normal_offset);
+			
+			glUniform1f(ssao_shader_locations.bounce_strength, bounce_strength);
 			
 			
 			// Draw the framebuffer using the triangle trick as is used in the resolve pass
@@ -812,6 +893,9 @@ edan35::Assignment2::run()
 			
 			// Clean up
 			glUseProgram(0u);
+			glBindSampler(5u, 0u);
+			glBindSampler(4u, 0u);
+			glBindSampler(3u, 0u);
 			glBindSampler(2u, 0u);
 			glBindSampler(1u, 0u);
 			glBindSampler(0u, 0u);
@@ -829,9 +913,21 @@ edan35::Assignment2::run()
 			glBindSampler(0, samplers[toU(Sampler::Nearest)]);
 			glUniform1i(ssao_blur_shader_locations.ssaoTexture, 0);
 			
+			glActiveTexture(GL_TEXTURE1);
+			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssdoDirectLighting)]);
+			glBindSampler(1, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(ssao_blur_shader_locations.ssdo_texture, 1);
+			
+			glActiveTexture(GL_TEXTURE2);
+			glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssdoIndirectBounces)]);
+			glBindSampler(2, samplers[toU(Sampler::Nearest)]);
+			glUniform1i(ssao_blur_shader_locations.color_bleeding_texture, 2);
+			
 			bonobo::drawFullscreen();
 			
 			glUseProgram(0u);
+			glBindSampler(2u, 0u);
+			glBindSampler(1u, 0u);
 			glBindSampler(0u, 0u);
 
 			glEndQuery(GL_TIME_ELAPSED);
@@ -852,9 +948,19 @@ edan35::Assignment2::run()
 			bind_texture_with_sampler(GL_TEXTURE_2D, 1, resolve_deferred_shader, "point_light_0_texture", textures[toU(Texture::PointLight0)], samplers[toU(Sampler::Nearest)]);
 			bind_texture_with_sampler(GL_TEXTURE_2D, 2, resolve_deferred_shader, "point_light_1_texture", textures[toU(Texture::PointLight1)], samplers[toU(Sampler::Nearest)]);
 			bind_texture_with_sampler(GL_TEXTURE_2D, 3, resolve_deferred_shader, "ssao_texture", textures[toU(Texture::ssaoBlurColorBuffer)], samplers[toU(Sampler::Nearest)]);
+			bind_texture_with_sampler(GL_TEXTURE_2D, 4, resolve_deferred_shader, "ssdo_texture", textures[toU(Texture::ssdoDirectLighting)], samplers[toU(Sampler::Nearest)]);
+			bind_texture_with_sampler(GL_TEXTURE_2D, 5, resolve_deferred_shader, "indirect_texture", textures[toU(Texture::ssdoBlurIndirectBounces)], samplers[toU(Sampler::Nearest)]);
+			
+			glUniform1i(resolve_shader_locations.toggle_ssao, show_ssao);
+			glUniform1i(resolve_shader_locations.toggle_ssdo, show_ssdo);
+			glUniform1i(resolve_shader_locations.toggle_bounces, show_indirect);
+			glUniform3f(resolve_shader_locations.ambient_strength, ambient_strength.x, ambient_strength.y, ambient_strength.z);
+			
 
 			bonobo::drawFullscreen();
 
+			glBindSampler(5, 0u);
+			glBindSampler(4, 0u);
 			glBindSampler(3, 0u);
 			glBindSampler(2, 0u);
 			glBindSampler(1, 0u);
@@ -896,12 +1002,13 @@ edan35::Assignment2::run()
 			bonobo::displayTexture({-0.95f, -0.95f}, {-0.55f, -0.55f}, textures[toU(Texture::GBufferDiffuse)],            samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 			bonobo::displayTexture({-0.45f, -0.95f}, {-0.05f, -0.55f}, textures[toU(Texture::GBufferSpecular)],           samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 			bonobo::displayTexture({ 0.05f, -0.95f}, { 0.45f, -0.55f}, textures[toU(Texture::GBufferWorldSpaceNormal)],   samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
-			bonobo::displayTexture({ 0.55f, -0.95f}, { 0.95f, -0.55f}, textures[toU(Texture::DepthBuffer)],               samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height), true, mCamera.mNear, mCamera.mFar);
+			// Direct lighting buffer
+			bonobo::displayTexture({ 0.55f, -0.95f}, { 0.95f, -0.55f}, textures[toU(Texture::ssdoBlurDirectLighting)],               samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 			
 			// Display the ssao buffer, positioned in the top left
-			bonobo::displayTexture({-0.95f,  0.55f}, {-0.55f,  0.95f}, textures[toU(Texture::ssaoColorBuffer)],           samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
+			bonobo::displayTexture({-0.95f,  0.55f}, {-0.55f,  0.95f}, textures[toU(Texture::ssaoBlurColorBuffer)],           samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 			// Display the blurred ssao buffer, positioned top middle-left
-			bonobo::displayTexture({-0.45f,  0.55f}, {-0.05f,  0.95f}, textures[toU(Texture::ssaoBlurColorBuffer)],       samplers[toU(Sampler::Linear)], {0, 0, 0, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
+			bonobo::displayTexture({-0.45f,  0.55f}, {-0.05f,  0.95f}, textures[toU(Texture::ssdoBlurIndirectBounces)],       samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 			// Display the two direct point light contribution textures
 			bonobo::displayTexture({ 0.05f,  0.55f}, { 0.45f,  0.95f}, textures[toU(Texture::PointLight0)],               samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
 			bonobo::displayTexture({ 0.55f,  0.55f}, { 0.95f,  0.95f}, textures[toU(Texture::PointLight1)],               samplers[toU(Sampler::Linear)], {0, 1, 2, -1}, glm::uvec2(framebuffer_width, framebuffer_height));
@@ -1000,6 +1107,58 @@ edan35::Assignment2::run()
 				sphere_anim_time = 0.0f;
 				sphere_auto_animate = false;
 			}
+		}
+		ImGui::End();
+		
+		// Algorithm gui
+		opened = ImGui::Begin("Select Algorithms", nullptr, ImGuiWindowFlags_None);
+		if (opened) {
+			ImGui::Checkbox("SSAO", &show_ssao);
+			ImGui::Checkbox("Directional Occlusion", &show_ssdo);
+			ImGui::Checkbox("Indirect bounces / color bleeding", &show_indirect);
+			ImGui::Separator();
+			ImGui::SliderFloat("Ambient strength", &ambient_strength.r, 0.0f, 1.0f);
+			ambient_strength = glm::vec3(ambient_strength.r);
+		}
+		ImGui::End();
+		
+		// Algorithm tweaks
+		opened = ImGui::Begin("Tweak algorithms", nullptr, ImGuiWindowFlags_None);
+		if (opened) {
+			ImGui::Text("SSAO parameters");
+			ImGui::Separator();
+			ImGui::SliderInt("Kernel size", &kernelSize, 4, 64);
+			ImGui::SliderFloat("Radius size", &radius, 5.0f, 200.0f);
+			ImGui::SliderFloat("Bias", &bias, 0.0f, 10.0f);
+			ImGui::SliderFloat("SSAO Strength", &ao_strength, 0.0f, 3.0f);
+			if (ImGui::Button("Reset SSAO")) {
+				kernelSize = 64;
+				radius = 50.0;
+				bias = 3.0;
+				ao_strength = 1.0;
+
+			}
+			ImGui::Separator();
+			ImGui::Text("SSDO parameters");
+			ImGui::Separator();
+			ImGui::SliderInt("Raymarching Steps", &do_steps, 5, 128);
+			ImGui::SliderInt("Max distance", &do_max_dist, 5, 200);
+			ImGui::SliderFloat("SSDO bias", &do_bias, 0.0f, 3.0f);
+			ImGui::SliderFloat("Normal Offset", &do_normal_offset, 0.0f, 5.0f);
+			if (ImGui::Button("Reset SSDO")) {
+				do_bias = 0.3;
+				do_steps = 50;
+				do_max_dist = 40;
+				do_normal_offset = 0.5;
+			}
+			ImGui::Separator();
+			ImGui::Text("Bounce parameters");
+			ImGui::Separator();
+			ImGui::SliderFloat("Bounce Strength", &bounce_strength, 0.0f, 5.0f);
+			if (ImGui::Button("Reset Bounces")) {
+				bounce_strength = 1.0;
+			}
+			ImGui::Separator();
 		}
 		ImGui::End();
 
@@ -1140,13 +1299,39 @@ Textures createTextures(GLsizei framebuffer_width, GLsizei framebuffer_height)
 	
 	// Configue directional lighitng texture
 	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssdoDirectLighting)]);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_FLOAT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::ssdoDirectLighting)], "Direct lighting contribution");
 	
 	// Configure indirect bouncing texture
 	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssdoIndirectBounces)]);
-	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_UNSIGNED_BYTE, nullptr);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_FLOAT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
 	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::ssdoIndirectBounces)], "Indirect lighting contribution");
+	
+	// Configue directional lighitng blur texture
+	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssdoBlurDirectLighting)]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_FLOAT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::ssdoBlurDirectLighting)], "Blurred Direct lighting contribution");
+	
+	// Configue indirect bounce blur texture
+	glBindTexture(GL_TEXTURE_2D, textures[toU(Texture::ssdoBlurIndirectBounces)]);
+	glTexImage2D(GL_TEXTURE_2D, 0, GL_RGBA16F, framebuffer_width, framebuffer_height, 0, GL_RGBA, GL_FLOAT, nullptr);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MIN_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_MAG_FILTER, GL_NEAREST);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_S, GL_CLAMP_TO_EDGE);
+	glTexParameteri(GL_TEXTURE_2D, GL_TEXTURE_WRAP_T, GL_CLAMP_TO_EDGE);
+	utils::opengl::debug::nameObject(GL_TEXTURE, textures[toU(Texture::ssdoBlurIndirectBounces)], "Blurred indirect lighting contribution");
 
 	glBindTexture(GL_TEXTURE_2D, 0u);
 	return textures;
@@ -1261,7 +1446,16 @@ FBOs createFramebufferObjects(Textures const& textures)
 	// SSAO blur framebuffer
 	glBindFramebuffer(GL_FRAMEBUFFER, fbos[toU(FBO::ssaoBlurFBO)]);
 	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT0, GL_TEXTURE_2D, textures[toU(Texture::ssaoBlurColorBuffer)], 0);
-	glDrawBuffer(GL_COLOR_ATTACHMENT0);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT1, GL_TEXTURE_2D, textures[toU(Texture::ssdoBlurDirectLighting)], 0);
+	glFramebufferTexture2D(GL_FRAMEBUFFER, GL_COLOR_ATTACHMENT2, GL_TEXTURE_2D, textures[toU(Texture::ssdoBlurIndirectBounces)], 0);
+	glReadBuffer(GL_NONE);
+	// Configure the mapping from fragment shader outputs to colour attachments.
+	std::array<GLenum, 3> const ssaoBlurBuffer_draws = {
+		GL_COLOR_ATTACHMENT0,
+		GL_COLOR_ATTACHMENT1,
+		GL_COLOR_ATTACHMENT2
+	};
+	glDrawBuffers(static_cast<GLsizei>(ssaoBlurBuffer_draws.size()), ssaoBlurBuffer_draws.data());
 	validate_fbo("SSAO Blur");
 	utils::opengl::debug::nameObject(GL_FRAMEBUFFER, fbos[toU(FBO::ssaoBlurFBO)], "SSAO Blur");
 	
@@ -1358,6 +1552,18 @@ void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations)
 	locations.projection = glGetUniformLocation(ssao_shader, "projection");
 	locations.noiseScale = glGetUniformLocation(ssao_shader, "noiseScale");
 	locations.GBufferDiffuse = glGetUniformLocation(ssao_shader, "gDiffuse");
+	locations.direct_light_position_1 = glGetUniformLocation(ssao_shader, "direct_light_position_1");
+	locations.direct_light_position_2 = glGetUniformLocation(ssao_shader, "direct_light_position_2");
+	locations.direct_light_texture_1 = glGetUniformLocation(ssao_shader, "direct_light_texture_1");
+	locations.direct_light_texture_2 = glGetUniformLocation(ssao_shader, "direct_light_texture_2");
+	locations.kernelSize = glGetUniformLocation(ssao_shader, "kernelSize");
+	locations.ssao_radius = glGetUniformLocation(ssao_shader, "radius");
+	locations.ssao_bias = glGetUniformLocation(ssao_shader, "bias");
+	locations.ssao_strength = glGetUniformLocation(ssao_shader, "ao_strength");
+	locations.do_bias = glGetUniformLocation(ssao_shader, "do_bias");
+	locations.do_steps = glGetUniformLocation(ssao_shader, "do_steps");
+	locations.do_max_dist = glGetUniformLocation(ssao_shader, "do_max_dist");
+	locations.do_normal_offset = glGetUniformLocation(ssao_shader, "do_normal_offset");
 	locations.bounce_strength = glGetUniformLocation(ssao_shader, "bounce_strength");
 }
 
@@ -1367,5 +1573,16 @@ void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations)
 void fillSSAOBlurShaderLocations(GLuint ssao_blur_shader, SSAOBlurShaderLocations& locations)
 {
 	locations.ssaoTexture = glGetUniformLocation(ssao_blur_shader, "ssao_texture");
+	locations.ssdo_texture = glGetUniformLocation(ssao_blur_shader, "ssdo_texture");
+	locations.color_bleeding_texture = glGetUniformLocation(ssao_blur_shader, "color_bleeding_texture");
+}
+
+// Define the fill resolve shader function
+void fillResolveShaderLocations(GLuint resolve_shader, ResolveShaderLocations& locations)
+{
+	locations.toggle_ssao = glGetUniformLocation(resolve_shader, "toggle_ssao");
+	locations.toggle_ssdo = glGetUniformLocation(resolve_shader, "toggle_ssdo");
+	locations.toggle_bounces = glGetUniformLocation(resolve_shader, "toggle_bounces");
+	locations.ambient_strength = glGetUniformLocation(resolve_shader, "ambient_strength");
 }
 } // namespace
