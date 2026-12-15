@@ -45,8 +45,9 @@ uniform float ao_strength;
 
 uniform float do_bias;
 uniform int do_steps;
-uniform int do_max_dist;
+uniform float do_max_dist;
 uniform float do_normal_offset;
+uniform float do_falloff_start;
 
 uniform float bounce_strength;
 
@@ -57,17 +58,15 @@ float PI = 3.14159265359;
 
 // A ray-marching approach to find occluders towards light
 float calculate_visibility(vec3 frag_pos, vec3 normal, vec3 light_pos){
+	vec3 initial_pos = frag_pos;
 	frag_pos += normal * do_normal_offset;
 	vec3 light_dir = normalize(light_pos - frag_pos);
 	
 	
-	// USE UNIFORM FOR STEPS??
-	float lambda = min(length(light_pos - frag_pos), float(do_max_dist)) / float(do_steps);
+	float lambda = min(length(light_pos - frag_pos), do_max_dist) / float(do_steps);
 	
-	// Uniforms???
-	//float do_bias = 0.3;
-	//float thickness = 3.0;
 	
+	float occlusion = 0.0;
 	
 	for(int i = 1; i <= do_steps; i++){
 		// Calculate position on ray
@@ -90,24 +89,29 @@ float calculate_visibility(vec3 frag_pos, vec3 normal, vec3 light_pos){
 			break;
 		}
 		
-		// Get depth of position
-		float pos_depth = texture(gPosition, clip_pos.xy).z;
-		if(pos_depth >= pos.z + do_bias){
-			return 0.0; 
+		// Get position of sample
+		vec3 pos_sample = texture(gPosition, clip_pos.xy).xyz;
+		
+		//
+		// SSDO implementation appearance improvement inspired by ideas from AI
+		// Calculate occluder distance and compare to radius/max_dist and introduce smoothstep falloff to
+		// reduce harsh shadow edges
+		//
+		
+		// Calclulate the distance of the sample from the fragment
+		float occluder_dist = length(pos_sample - initial_pos);
+		
+		// Check if there is an occluder, but make sure that it is within the max_distance
+		// Makes current directional occlusion approach look much better than without this.
+		if(pos_sample.z >= pos.z + do_bias && occluder_dist <= do_max_dist){
+			
+			// introduce falloff to fade out shadows of further away objects.
+			float falloff = 1.0 - smoothstep(do_max_dist * do_falloff_start, do_max_dist, occluder_dist);
+			occlusion = max(occlusion, falloff);
 		}
 		
-		/**
-		float depth_diff = pos_depth - pos.z;
-
-
-		if (depth_diff >= do_bias && depth_diff <= thickness) {
-			return 0.0;
-		}
-		*/
-		 
-
 	}
-	return 1.0;
+	return 1.0 - occlusion;
 }
  
 
@@ -167,7 +171,7 @@ void main() {
 		// state whether there is an occluder in front of the sample point
 		bool is_occluder = sampleDepth.z >= samplePos.z + bias;
 		
-		// Condition check to accumulate ssao, ssdo and indirect bounces
+		// Condition check to accumulate ssao and indirect bounces from valid occluders
 		if(is_occluder){
 			// Accumulate the AO value
 			occlusion += 1.0 * rangeCheck;
@@ -182,9 +186,7 @@ void main() {
 			vec3 occluder_direct_1 = texture(direct_light_texture_1, offset.xy).rgb;
 			vec3 occluder_direct_2 = texture(direct_light_texture_2, offset.xy).rgb;
 			
-			///
-			/// CHANGE TO DIRECT LIGHTING WHEN AVAILABLE
-			///
+			// Find the occluder radiance based on its diffuse color and the direct lighting it recieves.
 			vec3 occluder_radiance = occluder_diffuse_color * (occluder_direct_1 + occluder_direct_2);
 			
 			// find direction from occluder to fragment and its distance
@@ -197,7 +199,7 @@ void main() {
 			float cos_occ = max(dot(occluder_normal, occluder_to_frag), 0.0);
 			
 			// AREA COSINE DISTANCE CALCULATIONS
-			// Fix gotten from AI by smoothing the res by adding patch_area to the denominator
+			// Fix gotten from AI, smoothing the res by adding patch_area to the denominator reduces significance of close samples
 			float patch_area = (PI * pow(radius, 2)) / kernelSize;
 			float res = (patch_area * cos_frag * cos_occ) / (max(pow(dist, 2), 1.0) + patch_area);
 			
@@ -213,12 +215,14 @@ void main() {
 	
 	// Directional occlusion
 	
-	// CALL FUNCTION FOR VISIBILITY
+	// Calculate the visibility
 	float light1_vis = calculate_visibility(fragPos, normal, direct_light_position_1);
 	float light2_vis = calculate_visibility(fragPos, normal, direct_light_position_2);
+	// Fetch direct lighting
 	vec3 dir_light1 = texture(direct_light_texture_1, fs_in.texcoord).xyz;
 	vec3 dir_light2 = texture(direct_light_texture_2, fs_in.texcoord).xyz;
 	
+	// Combine direct lighting with visibility
 	vec3 direct_lighting = dir_light1 * light1_vis + dir_light2 * light2_vis;
 	
 	
