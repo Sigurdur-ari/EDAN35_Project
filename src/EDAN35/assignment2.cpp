@@ -389,7 +389,7 @@ edan35::Assignment2::run()
 	ResolveShaderLocations resolve_shader_locations;
 	fillResolveShaderLocations(resolve_deferred_shader, resolve_shader_locations);
 	// Initiate resolve uniforms
-	bool show_direct_lighting = true;
+	bool show_direct_lighting = false;
 	bool show_ssao = false;
 	bool show_ssdo = false;
 	bool show_indirect = false;
@@ -657,31 +657,61 @@ edan35::Assignment2::run()
 			show_gui = !show_gui;
 		
 		// Key bindings for presentation
-		if (inputHandler.GetKeycodeState(GLFW_KEY_1) & JUST_RELEASED){
-			show_ssao = !show_ssao;
-			show_indirect = false;
-			show_ssdo = false;
+		// Check whether Shift is held
+		bool shiftHeld =
+			(inputHandler.GetKeycodeState(GLFW_KEY_LEFT_SHIFT) & PRESSED);
+
+		// SSAO
+		if (inputHandler.GetKeycodeState(GLFW_KEY_1) & JUST_RELEASED) {
+			if (shiftHeld) {
+				show_ssao = !show_ssao;
+			} else {
+				show_ssao = true;
+				show_indirect = false;
+				show_ssdo = false;
+				show_direct_lighting = false;
+			}
 		}
-		if (inputHandler.GetKeycodeState(GLFW_KEY_2) & JUST_RELEASED){
-			show_ssdo = !show_ssdo;
-			show_ssao = false;
-			show_indirect = false;
-			lightColors[0] = glm::vec3(1.0f, 0.3f, 0.25f);
-			lightColors[1] = glm::vec3(0.25f, 0.55f, 1.0f);
+
+		// Directional occlusion
+		if (inputHandler.GetKeycodeState(GLFW_KEY_2) & JUST_RELEASED) {
+			if (shiftHeld) {
+				show_ssdo = !show_ssdo;
+			} else {
+				show_ssdo = true;
+				show_ssao = false;
+				show_indirect = false;
+				show_direct_lighting = true;
+
+				lightColors[0] = glm::vec3(1.0f, 0.3f, 0.25f);
+				lightColors[1] = glm::vec3(0.25f, 0.55f, 1.0f);
+			}
 		}
-		if (inputHandler.GetKeycodeState(GLFW_KEY_3) & JUST_RELEASED){
-			show_indirect = !show_indirect;
-			show_ssao = false;
-			show_ssdo = false;
-			lightColors[0] = glm::vec3(1.0f, 1.0f, 1.0f);
-			lightColors[1] = glm::vec3(1.0f, 1.0f, 1.0f);
+
+		// Indirect illumination
+		if (inputHandler.GetKeycodeState(GLFW_KEY_3) & JUST_RELEASED) {
+			if (shiftHeld) {
+				show_indirect = !show_indirect;
+			} else {
+				show_indirect = true;
+				show_ssao = false;
+				show_ssdo = false;
+				show_direct_lighting = true;
+
+				lightColors[0] = glm::vec3(1.0f);
+				lightColors[1] = glm::vec3(1.0f);
+			}
 		}
-		if (inputHandler.GetKeycodeState(GLFW_KEY_4) & JUST_RELEASED){
+
+		// Final showcase
+		if (inputHandler.GetKeycodeState(GLFW_KEY_4) & JUST_RELEASED) {
 			show_indirect = true;
 			show_ssao = true;
 			show_ssdo = true;
-			lightColors[0] = glm::vec3 (1.0f, 0.88f, 0.75f);
-			lightColors[1] = glm::vec3 (0.75f, 0.88f, 1.0f);
+			show_direct_lighting = true;
+
+			lightColors[0] = glm::vec3(1.0f, 0.88f, 0.75f);
+			lightColors[1] = glm::vec3(0.75f, 0.88f, 1.0f);
 		}
 			
 
