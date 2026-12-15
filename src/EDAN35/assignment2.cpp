@@ -291,7 +291,7 @@ edan35::Assignment2::run()
 	GLuint const sphere_normals_texture  = bonobo::loadTexture2D(config::resources_path("planets/2k_earth_normal_map.png"));
 	uint8_t const white_pixel[4] = { 255u, 255u, 255u, 255u };
 	GLuint const sphere_white_texture = bonobo::createTexture(1u, 1u, GL_TEXTURE_2D, GL_RGBA, GL_RGBA, GL_UNSIGNED_BYTE, white_pixel);
-	bool sphere_use_white_material = false;
+	bool sphere_use_white_material = true;
 
 	std::vector<MovableObject> movable_objects;
 	{
@@ -458,16 +458,16 @@ edan35::Assignment2::run()
 	// Setup lights properties (two fixed colored point lights on opposite ends of the Sponza corridor)
 	//
 	std::array<glm::vec3, constant::lights_nb> lightPositions = {
-		glm::vec3(-5.0f, 2.0f, 0.0f), // Left side of corridor (in metres)
-		glm::vec3( 5.0f, 2.0f, 0.0f)  // Right side of corridor (in metres)
+		glm::vec3(-5.0f, 3.5f, 0.0f), // Left side of corridor (in metres)
+		glm::vec3( 5.0f, 3.5f, 0.0f)  // Right side of corridor (in metres)
 	};
 	std::array<glm::vec3, constant::lights_nb> lightColors = {
 		glm::vec3(1.0f, 0.3f, 0.25f), // Warm red-coral
 		glm::vec3(0.25f, 0.55f, 1.0f) // Cool blue
 	};
 	std::array<float, constant::lights_nb> lightIntensities = {
-		20.0f,
-		20.0f
+		15.0f,
+		15.0f
 	};
 	
 
@@ -653,8 +653,37 @@ edan35::Assignment2::run()
 		}
 		if (inputHandler.GetKeycodeState(GLFW_KEY_F3) & JUST_RELEASED)
 			show_logs = !show_logs;
-		if (inputHandler.GetKeycodeState(GLFW_KEY_F2) & JUST_RELEASED)
+		if (inputHandler.GetKeycodeState(GLFW_KEY_0) & JUST_RELEASED)
 			show_gui = !show_gui;
+		
+		// Key bindings for presentation
+		if (inputHandler.GetKeycodeState(GLFW_KEY_1) & JUST_RELEASED){
+			show_ssao = !show_ssao;
+			show_indirect = false;
+			show_ssdo = false;
+		}
+		if (inputHandler.GetKeycodeState(GLFW_KEY_2) & JUST_RELEASED){
+			show_ssdo = !show_ssdo;
+			show_ssao = false;
+			show_indirect = false;
+			lightColors[0] = glm::vec3(1.0f, 0.3f, 0.25f);
+			lightColors[1] = glm::vec3(0.25f, 0.55f, 1.0f);
+		}
+		if (inputHandler.GetKeycodeState(GLFW_KEY_3) & JUST_RELEASED){
+			show_indirect = !show_indirect;
+			show_ssao = false;
+			show_ssdo = false;
+			lightColors[0] = glm::vec3(1.0f, 1.0f, 1.0f);
+			lightColors[1] = glm::vec3(1.0f, 1.0f, 1.0f);
+		}
+		if (inputHandler.GetKeycodeState(GLFW_KEY_4) & JUST_RELEASED){
+			show_indirect = true;
+			show_ssao = true;
+			show_ssdo = true;
+			lightColors[0] = glm::vec3 (1.0f, 0.88f, 0.75f);
+			lightColors[1] = glm::vec3 (0.75f, 0.88f, 1.0f);
+		}
+			
 
 		mWindowManager.NewImGuiFrame();
 
@@ -954,7 +983,7 @@ edan35::Assignment2::run()
 			bind_texture_with_sampler(GL_TEXTURE_2D, 1, resolve_deferred_shader, "point_light_0_texture", textures[toU(Texture::PointLight0)], samplers[toU(Sampler::Nearest)]);
 			bind_texture_with_sampler(GL_TEXTURE_2D, 2, resolve_deferred_shader, "point_light_1_texture", textures[toU(Texture::PointLight1)], samplers[toU(Sampler::Nearest)]);
 			bind_texture_with_sampler(GL_TEXTURE_2D, 3, resolve_deferred_shader, "ssao_texture", textures[toU(Texture::ssaoBlurColorBuffer)], samplers[toU(Sampler::Nearest)]);
-			bind_texture_with_sampler(GL_TEXTURE_2D, 4, resolve_deferred_shader, "ssdo_texture", textures[toU(Texture::ssdoDirectLighting)], samplers[toU(Sampler::Nearest)]);
+			bind_texture_with_sampler(GL_TEXTURE_2D, 4, resolve_deferred_shader, "ssdo_texture", textures[toU(Texture::ssdoBlurDirectLighting)], samplers[toU(Sampler::Nearest)]);
 			bind_texture_with_sampler(GL_TEXTURE_2D, 5, resolve_deferred_shader, "indirect_texture", textures[toU(Texture::ssdoBlurIndirectBounces)], samplers[toU(Sampler::Nearest)]);
 			
 			glUniform1i(resolve_shader_locations.toggle_ssao, show_ssao);
