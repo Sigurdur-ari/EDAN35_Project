@@ -29,40 +29,47 @@ in VS_OUT {
 } fs_in;
 
 
-//SSAO variables
-// These can be uniform values to be modifyable in the GUI
-int kernelSize = 64;
-// These values are in cm, since our program is defined in cm. 
-float radius = 50.0;
-float bias = 2.0;
 
 // SSDO additions
-// THIS NEEDS TO BE ADDED WHEN LIGHTING PASS IS FINISHED!!!!
 uniform sampler2D direct_light_texture_1;
 uniform sampler2D direct_light_texture_2;
 
 uniform vec3 direct_light_position_1;
 uniform vec3 direct_light_position_2;
 
+// Interactable uniforms
+uniform int kernelSize;
+uniform float radius;
+uniform float bias;
+uniform float ao_strength;
+
+uniform float do_bias;
+uniform int do_steps;
+uniform int do_max_dist;
+uniform float do_normal_offset;
+
 uniform float bounce_strength;
+
 
 float PI = 3.14159265359;
 
+
+
 // A ray-marching approach to find occluders towards light
 float calculate_visibility(vec3 frag_pos, vec3 normal, vec3 light_pos){
-	frag_pos += normal * 0.5;
+	frag_pos += normal * do_normal_offset;
 	vec3 light_dir = normalize(light_pos - frag_pos);
 	
 	
 	// USE UNIFORM FOR STEPS??
-	float lambda = min(length(light_pos - frag_pos), 40) / 50.0;
+	float lambda = min(length(light_pos - frag_pos), float(do_max_dist)) / float(do_steps);
 	
 	// Uniforms???
-	float do_bias = 0.3;
-	float thickness = 3.0;
+	//float do_bias = 0.3;
+	//float thickness = 3.0;
 	
 	
-	for(int i = 1; i <= 50; i++){
+	for(int i = 1; i <= do_steps; i++){
 		// Calculate position on ray
 		vec3 pos = frag_pos + light_dir * lambda*i;
 		
@@ -221,7 +228,7 @@ void main() {
 	occlusion = 1.0 - (occlusion / kernelSize);
 
 	// Save the occlusion factor of this fragment into the texture
-	ao_scalar = occlusion;
+	ao_scalar = pow(occlusion, ao_strength);
 	
 	// Save direct lighting
 	direct_lighting_contribution = vec4(direct_lighting, 1.0);

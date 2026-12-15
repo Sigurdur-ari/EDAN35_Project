@@ -169,13 +169,22 @@ namespace
 		GLuint projection{ 0u };
 		GLuint noiseScale{ 0u };
 		GLuint GBufferDiffuse{ 0u };
-		GLuint bounce_strength{ 0u };
 		GLuint direct_light_texture_1{ 0u };
 		GLuint direct_light_texture_2{ 0u };
 		GLuint direct_light_position_1{ 0u };
 		GLuint direct_light_position_2{ 0u };
+		GLuint kernelSize{ 0u };
+		GLuint ssao_radius{ 0u };
+		GLuint ssao_bias{ 0u };
+		GLuint ssao_strength{ 0u };
+		GLuint do_bias{ 0u };
+		GLuint do_steps{ 0u };
+		GLuint do_max_dist{ 0u };
+		GLuint do_normal_offset{ 0u };
+		GLuint bounce_strength{ 0u };
 	};
 	void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations);
+
 
 	//
 	// SSAO blur shader locations definitions
@@ -398,6 +407,20 @@ edan35::Assignment2::run()
 	}
 	SSAOShaderLocations ssao_shader_locations;
 	fillSSAOShaderLocations(ssao_shader, ssao_shader_locations);
+	// Initiate ssao uniform values
+	int kernelSize = 64;
+	float radius = 50.0;
+	float bias = 3.0;
+	float ao_strength = 1.0;
+
+	float do_bias = 0.3;
+	int do_steps = 50;
+	int do_max_dist = 40;
+	float do_normal_offset = 0.5;
+
+	float bounce_strength = 1.0;
+	
+	
 	
 	//
 	// load the ssao blur shader, with the ssao vertex shader
@@ -456,7 +479,7 @@ edan35::Assignment2::run()
 
 	std::array<GLuint64, toU(ElapsedTimeQuery::Count)> pass_elapsed_times{};
 	auto lastTime = std::chrono::high_resolution_clock::now();
-	bool show_textures = true;
+	bool show_textures = false;
 
 	bool show_logs = true;
 	bool show_gui = true;
@@ -477,7 +500,7 @@ edan35::Assignment2::run()
 	std::uniform_real_distribution<float> randomFloats(0.0, 1.0); // random floats between [0.0, 1.0]
 	std::default_random_engine generator;
 	std::vector<glm::vec3> ssaoKernel;
-	for (unsigned int i = 0; i < 64; ++i)
+	for (unsigned int i = 0; i < kernelSize; ++i)
 	{
 		glm::vec3 sample(
 			randomFloats(generator) * 2.0 - 1.0,
@@ -488,7 +511,7 @@ edan35::Assignment2::run()
 		sample *= randomFloats(generator);
 		 
 		// Scale the samples to make samples closer to the fragment have more weight.
-		float scale = (float)i / 64.0;
+		float scale = (float)i / (float)kernelSize;
 		scale   = lerp(0.1f, 1.0f, scale * scale);
 		sample *= scale;
 		ssaoKernel.push_back(sample);
@@ -794,7 +817,7 @@ edan35::Assignment2::run()
 			glUseProgram(ssao_shader);
 			
 			// Bind the normal hemisphere samples as a uniform
-			glUniform3fv(ssao_shader_locations.samples, 64, glm::value_ptr(ssaoKernel[0]));
+			glUniform3fv(ssao_shader_locations.samples, kernelSize, glm::value_ptr(ssaoKernel[0]));
 			
 			// Bind projection matrix as a uniform
 			glm::mat4 projection = camera_view_proj_transforms.view_projection * glm::inverse(camera_view_proj_transforms.world_to_view);
@@ -851,9 +874,18 @@ edan35::Assignment2::run()
 			
 			glUniform3f(ssao_shader_locations.direct_light_position_2, lightPositionsView[1].x, lightPositionsView[1].y, lightPositionsView[1].z);
 			
+			// Bind interactable uniforms
+			glUniform1i(ssao_shader_locations.kernelSize, kernelSize);
+			glUniform1f(ssao_shader_locations.ssao_radius, radius);
+			glUniform1f(ssao_shader_locations.ssao_bias, bias);
+			glUniform1f(ssao_shader_locations.ssao_strength, ao_strength);
 			
-			// Bind the bounce strength
-			glUniform1f(ssao_shader_locations.bounce_strength, 1.0f);
+			glUniform1f(ssao_shader_locations.do_bias, do_bias);
+			glUniform1i(ssao_shader_locations.do_steps, do_steps);
+			glUniform1i(ssao_shader_locations.do_max_dist, do_max_dist);
+			glUniform1f(ssao_shader_locations.do_normal_offset, do_normal_offset);
+			
+			glUniform1f(ssao_shader_locations.bounce_strength, bounce_strength);
 			
 			
 			// Draw the framebuffer using the triangle trick as is used in the resolve pass
@@ -1087,6 +1119,46 @@ edan35::Assignment2::run()
 			ImGui::Separator();
 			ImGui::SliderFloat("Ambient strength", &ambient_strength.r, 0.0f, 1.0f);
 			ambient_strength = glm::vec3(ambient_strength.r);
+		}
+		ImGui::End();
+		
+		// Algorithm tweaks
+		opened = ImGui::Begin("Tweak algorithms", nullptr, ImGuiWindowFlags_None);
+		if (opened) {
+			ImGui::Text("SSAO parameters");
+			ImGui::Separator();
+			ImGui::SliderInt("Kernel size", &kernelSize, 4, 64);
+			ImGui::SliderFloat("Radius size", &radius, 5.0f, 200.0f);
+			ImGui::SliderFloat("Bias", &bias, 0.0f, 10.0f);
+			ImGui::SliderFloat("SSAO Strength", &ao_strength, 0.0f, 3.0f);
+			if (ImGui::Button("Reset SSAO")) {
+				kernelSize = 64;
+				radius = 50.0;
+				bias = 3.0;
+				ao_strength = 1.0;
+
+			}
+			ImGui::Separator();
+			ImGui::Text("SSDO parameters");
+			ImGui::Separator();
+			ImGui::SliderInt("Raymarching Steps", &do_steps, 5, 128);
+			ImGui::SliderInt("Max distance", &do_max_dist, 5, 200);
+			ImGui::SliderFloat("SSDO bias", &do_bias, 0.0f, 3.0f);
+			ImGui::SliderFloat("Normal Offset", &do_normal_offset, 0.0f, 5.0f);
+			if (ImGui::Button("Reset SSDO")) {
+				do_bias = 0.3;
+				do_steps = 50;
+				do_max_dist = 40;
+				do_normal_offset = 0.5;
+			}
+			ImGui::Separator();
+			ImGui::Text("Bounce parameters");
+			ImGui::Separator();
+			ImGui::SliderFloat("Bounce Strength", &bounce_strength, 0.0f, 5.0f);
+			if (ImGui::Button("Reset Bounces")) {
+				bounce_strength = 1.0;
+			}
+			ImGui::Separator();
 		}
 		ImGui::End();
 
@@ -1480,11 +1552,19 @@ void fillSSAOShaderLocations(GLuint ssao_shader, SSAOShaderLocations& locations)
 	locations.projection = glGetUniformLocation(ssao_shader, "projection");
 	locations.noiseScale = glGetUniformLocation(ssao_shader, "noiseScale");
 	locations.GBufferDiffuse = glGetUniformLocation(ssao_shader, "gDiffuse");
-	locations.bounce_strength = glGetUniformLocation(ssao_shader, "bounce_strength");
 	locations.direct_light_position_1 = glGetUniformLocation(ssao_shader, "direct_light_position_1");
 	locations.direct_light_position_2 = glGetUniformLocation(ssao_shader, "direct_light_position_2");
 	locations.direct_light_texture_1 = glGetUniformLocation(ssao_shader, "direct_light_texture_1");
 	locations.direct_light_texture_2 = glGetUniformLocation(ssao_shader, "direct_light_texture_2");
+	locations.kernelSize = glGetUniformLocation(ssao_shader, "kernelSize");
+	locations.ssao_radius = glGetUniformLocation(ssao_shader, "radius");
+	locations.ssao_bias = glGetUniformLocation(ssao_shader, "bias");
+	locations.ssao_strength = glGetUniformLocation(ssao_shader, "ao_strength");
+	locations.do_bias = glGetUniformLocation(ssao_shader, "do_bias");
+	locations.do_steps = glGetUniformLocation(ssao_shader, "do_steps");
+	locations.do_max_dist = glGetUniformLocation(ssao_shader, "do_max_dist");
+	locations.do_normal_offset = glGetUniformLocation(ssao_shader, "do_normal_offset");
+	locations.bounce_strength = glGetUniformLocation(ssao_shader, "bounce_strength");
 }
 
 // Other shader fills can be defined here:
